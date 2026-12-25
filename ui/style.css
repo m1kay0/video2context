@@ -65,3 +65,10 @@ button:disabled{opacity:.55;cursor:wait}
 @media(min-width:1021px) and (max-width:1140px){body{grid-template-columns:208px minmax(0,1fr)}aside{padding-inline:10px}#review{padding:20px}.split{gap:20px;grid-template-columns:41% minmax(0,1fr)}}
 @media(max-height:810px) and (min-width:631px){#home{margin:30px auto}#wave{height:68px}h1{margin-top:16px}.intro p{margin-bottom:22px}#modeTitle{margin-top:20px}#more{margin:8px 0 12px}}
 @media(max-width:630px){.jobActions button{width:100%;justify-content:center}#modes label{padding:12px}#modes i{vertical-align:middle}#home{margin-bottom:18px}#modeTitle{margin-top:16px}#modes{gap:8px}#more{margin-bottom:9px}.intro p{margin-bottom:17px;font-size:14px}#wave{height:45px}h1{margin-top:12px}#status{margin-top:35px}}
+
+/* Study documents in review and export. */
+.documents{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:20px}
+.document{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:12px 14px;border:1px solid var(--line);background:var(--side);text-align:left;white-space:normal;min-width:0}
+.document:hover{border-color:var(--accent);background:var(--tint)}.document small{font-weight:400;line-height:1.35}
+#documentHint,#stats{display:block;min-height:1.5em}#documentHint:empty{display:none}#output select{flex:1;max-width:70%}#output label{flex:none}
+@media(max-width:630px){.documents{grid-template-columns:1fr;gap:6px;margin-bottom:14px}.document{padding:10px 12px}.document strong{font-size:13px}#output select{width:100%;max-width:100%;flex-basis:100%}}

@@ -1,22 +1,28 @@
 # Video2Context
 
-**Turn a video into timestamped Markdown for an AI assistant.** Video2Context transcribes speech, reads text from changing frames and puts both on one timeline. Share a compact document with your assistant and keep the detailed transcript on your PC.
+**Turn videos into searchable, timestamped learning materials.** Video2Context transcribes speech, reads text from changing frames, highlights useful passages, and extracts mentioned links and GitHub repositories. Keep the transcript and notes on your PC, or share compact context with an AI assistant.
 
-**[Download for Windows x64 · v1.0.0 (125 MB)](https://github.com/m1kay0/video2context/releases/download/v1.0.0/Video2Context-1.0.0.exe)** · [SHA-256](https://github.com/m1kay0/video2context/releases/download/v1.0.0/SHA256SUMS.txt) · [Releases](https://github.com/m1kay0/video2context/releases) · [Patch notes](CHANGELOG.md) · [Run from source](#run-from-source)
+**[Download the latest verified Windows x64 release](https://github.com/m1kay0/video2context/releases/latest)** · [Patch notes](CHANGELOG.md) · [Run from source](#run-from-source)
+
+Source version: **1.1.0**. The download page lists the most recently published binary and SHA-256 checksum.
 
 ![Video2Context desktop workspace with source controls and document preview](docs/images/video2context.png)
 
 ## Start here
 
-1. Open `Video2Context-1.0.0.exe` on Windows 10 or 11. The unsigned executable unpacks its Python runtime on first launch. The interface is currently in Russian.
-2. Select a local recording with **Выбрать файл** (Choose file) or paste a public YouTube URL. For a first run without a speech model, try the [sample subtitles](tests/synthetic_13min.srt).
+1. Open the Windows x64 executable from Releases on Windows 10 or 11. The unsigned executable unpacks its Python runtime on first launch. The interface is currently in Russian.
+2. Select a local recording with **Выбрать файл** (Choose file) or paste a public YouTube, TikTok or Instagram Reel URL. For a first run without a speech model, try the [sample subtitles](tests/synthetic_13min.srt).
 3. Choose speech and screen analysis for a tutorial, or speech only for a podcast. Select the language that appears on screen. Click **Обработать** (Process).
-4. Review the report for missing coverage. Start with `compact.md` and use the timestamps to check details against the original.
+4. Review the report for missing coverage. Start with `notes.md` for a quick overview, `transcript.txt` for the complete speech transcript, or `resources.md` for links detected in speech and screen text. Use timestamps to verify details against the original.
 
 ### What gets exported?
 
 | File | When to use it |
 | --- | --- |
+| `notes.md` | Read local extractive study highlights with timestamps (not a generative AI summary). |
+| `transcript.txt` | Read the available speech transcript with timestamps. |
+| `resources.md` | Review collected links and repository mentions with source attribution. |
+| `resources.json` | Import detected resources into another tool. |
 | `compact.md` | Give an assistant a timeline with repeated content reduced. |
 | `full.md` | Review the detailed text and screen events. |
 | `speech.srt` | Load timed speech or imported subtitles into a player. |
@@ -29,11 +35,13 @@ For a long recording, set a token budget to split the output into parts. The est
 
 - **Speech** · PyAV decodes local media. [faster-whisper](https://github.com/SYSTRAN/faster-whisper) runs on the CPU by default. Allow the initial download from Hugging Face if the selected model is missing.
 - **Screen** · The app samples frames, detects changes and filters repeated text. The Windows build uses Windows OCR with installed language packs. Source users can install Tesseract and add it to PATH. Optional local Ollama support adds scene descriptions with `gemma3:4b`.
+- **Online video** · The existing yt-dlp downloader accepts individual public YouTube videos, TikTok videos (including supported short links) and Instagram Reels. No shared accounts or bypass of platform access controls. Platform restrictions can cause downloads to fail.
+- **Notes and resources** · Extractive highlights and links are generated from saved speech and screen text without an extra model or API. Duplicate repository links are grouped; no repository content is fetched or verified.
 - **Captions** · Import SRT, WebVTT or timestamped text directly. For YouTube, yt-dlp may need a JavaScript runtime and FFmpeg. If a download fails, the app can try public captions. If those are unavailable, supply a local file you have permission to process.
 
 **Privacy and cost.** No ChatGPT login or OpenAI API key is required. Local processing uses your computer and consumes no ChatGPT quota. Fetching online media and downloading models require internet access. Projects are stored under `%LOCALAPPDATA%\Video2Context` by default. Set `V2C_HOME` to choose another directory. Check exported text before sharing it with an online service.
 
-**Limits.** A captions-only import cannot recover visuals. Brief frames can be missed, and OCR can misread numbers. Tables may appear as plain text. This version does not reconstruct spreadsheet cells or generate a narrative summary.
+**Limits.** A captions-only import cannot recover visuals. Brief frames can be missed, and OCR can misread numbers. Tables may appear as plain text. This version does not reconstruct spreadsheet cells, perform semantic or generative summarization, search for related videos, or analyze repository contents. New social URL ingestion can fail due to platform access or extractor changes; use an authorized local recording as a fallback.
 
 ## Run from source
 
@@ -41,7 +49,7 @@ Install 64-bit Python 3.12 on Windows. Run `Install.cmd` once, then `Start.cmd`.
 
 ```powershell
 .\.venv\Scripts\python.exe cli.py --home .\demo-data run .\tests\synthetic_13min.srt --budget 800 --out .\demo-output
-Get-Content .\demo-output\compact.md -Encoding utf8
+Get-Content .\demo-output\notes.md -Encoding utf8
 ```
 
 ### Build and test
@@ -51,8 +59,15 @@ Use a clean Python 3.12 x64 installation on PATH, .NET Framework 4.x with its C#
 ```powershell
 .\Build.cmd
 .\.venv-build\Scripts\python.exe -m unittest -v
-Start-Process .\outputs\Video2Context-1.0.0.exe -ArgumentList '--selftest' -Wait -PassThru
+Start-Process .\outputs\Video2Context-1.1.0.exe -ArgumentList '--selftest' -Wait -PassThru
 ```
+
+## Roadmap
+
+- Structured table extraction from video frames and editable spreadsheet export.
+- Source-grounded AI summaries, multi-video research, and author disagreement tracking.
+- Self-organizing knowledge library with repository verification, classification and analysis.
+- Incremental processing and performance benchmarks before a wider public launch.
 
 ## Feedback
 

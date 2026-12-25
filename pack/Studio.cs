@@ -53,7 +53,7 @@ class Studio : Form {
  }
  public Studio(bool test){
   smoke=test;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
-  Font=new Font("Segoe UI",10);Text="Video2Context   •   1.0.0";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Font=new Font("Segoe UI",10);Text="Video2Context   •   1.1.0";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=canvas;ForeColor=ink;StartPosition=FormStartPosition.CenterScreen;
   ClientSize=new Size(960,710);MinimumSize=new Size(780,600);AutoScroll=true;AutoScrollMinSize=new Size(950,690);
   Controls.Add(new PictureBox{Image=Icon.ToBitmap(),Location=new Point(32,19),Size=new Size(32,32),SizeMode=PictureBoxSizeMode.Zoom});
@@ -62,7 +62,7 @@ class Studio : Form {
   log.Click+=delegate{try{Process.Start("notepad.exe","\""+Path.Combine(Launcher.home,"startup.log")+"\"");}catch(Exception e){Problem(e);}};
   open=Btn("Расширенный редактор ↗",720,18,208);
   open.Click+=delegate{try{var chrome=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Google","Chrome","Application","chrome.exe");if(File.Exists(chrome))Process.Start(chrome,"--app="+url);else Process.Start(url);}catch{status.Text="Не удалось открыть браузер. Можно продолжить в этом окне.";}};
-  LabelAt("Ссылка YouTube или путь к файлу",32,70,660,28,10,true);
+  LabelAt("Публичная ссылка YouTube, TikTok, Instagram Reels или локальный файл",32,70,896,28,10,true);
   source.SetBounds(32,106,596,31);source.Font=new Font("Segoe UI",12);source.BackColor=surface;source.ForeColor=ink;source.BorderStyle=BorderStyle.FixedSingle;Controls.Add(source);
   var pick=Btn("Выбрать файл",640,102,135);
   pick.Click+=delegate{using(var f=new OpenFileDialog{Filter="Видео, аудио и субтитры|*.mp4;*.mov;*.webm;*.mkv;*.wav;*.mp3;*.m4a;*.avi;*.flac;*.ogg;*.srt;*.vtt;*.txt"})if(f.ShowDialog(this)==DialogResult.OK)source.Text=f.FileName;};
@@ -83,8 +83,10 @@ class Studio : Form {
   cancel=Btn("Отменить",778,259,150);cancel.Click+=async delegate{try{await Post("cancel",new{id=selected});}catch(Exception e){Problem(e);}};
   recover=Btn("Перезапустить",778,259,150,true);recover.Visible=false;recover.Click+=async delegate{await Boot();};
   progress.SetBounds(32,304,896,6);Controls.Add(progress);
-  LabelAt("Проекты",32,324,520,24,10,true);LabelAt("Документ",625,324,300,24,10,true);
-  Combo(project,32,352,577);Combo(format,625,352,303);
+  LabelAt("Проекты",32,324,470,24,10,true);LabelAt("Конспект · Расшифровка · Ресурсы",526,324,400,24,10,true);
+  Combo(project,32,352,482);Combo(format,526,352,402);
+  format.FormattingEnabled=true;
+  format.Format+=delegate(object sender,ListControlConvertEventArgs e){e.Value=DocumentLabel(Convert.ToString(e.ListItem));};
   project.SelectedIndexChanged+=delegate{if(!editing&&project.SelectedIndex>=0){var item=(Job)project.SelectedItem;selected=item.Id;loaded="";Clear();}};
   format.SelectedIndexChanged+=delegate{Display();};
   preview.Multiline=true;preview.ReadOnly=true;preview.ScrollBars=ScrollBars.Vertical;preview.Font=new Font("Consolas",10);preview.ForeColor=ink;preview.BackColor=Color.FromArgb(249,249,250);preview.BorderStyle=BorderStyle.FixedSingle;
@@ -153,11 +155,28 @@ class Studio : Form {
   try{server.StandardInput.Close();}catch{}server=null;
  }
  void Clear(){files.Clear();format.Items.Clear();preview.Clear();save.Enabled=copy.Enabled=false;sub.Text="Пока нет документа";}
+ static readonly string[] studyDocuments={"notes.md","transcript.txt","resources.md","resources.json","compact.md","full.md","speech.srt","report.json","events.jsonl"};
+ static string DocumentLabel(string key){
+  switch(key){
+   case "notes.md":return "Конспект (локальная выборка) · "+key;
+   case "transcript.txt":return "Полная расшифровка · "+key;
+   case "resources.md":return "Ресурсы · "+key;
+   case "resources.json":return "Ресурсы (JSON) · "+key;
+   case "compact.md":return "Компактный контекст · "+key;
+   case "full.md":return "Полный контекст · "+key;
+   case "speech.srt":return "Субтитры · "+key;
+   case "report.json":return "Отчёт обработки · "+key;
+   case "events.jsonl":return "События · "+key;
+   default:return key;
+  }
+ }
  void Display(){
   if(format.SelectedItem==null)return;
-  var raw=(string)files[(string)format.SelectedItem];
+  var key=(string)format.SelectedItem;
+  var raw=(string)files[key];
   preview.Text=raw.Replace("\r\n","\n").Replace("\n","\r\n");
-  save.Enabled=true;copy.Enabled=raw.Length>0;sub.Text=raw.Length.ToString("N0")+" символов";
+  save.Enabled=true;copy.Enabled=raw.Length>0;
+  sub.Text=(key=="notes.md"?"Локальная выборка фрагментов, не ИИ пересказ · ":key=="resources.md"?"Ссылки из видео, без онлайн-проверки · ":"")+raw.Length.ToString("N0")+" символов";
  }
  void Problem(Exception e){
   status.ForeColor=Color.LightSalmon;status.Text=e.Message;
@@ -263,12 +282,17 @@ class Studio : Form {
    if(state=="completed"||state=="partial"){
     var rendered=(Row)await Post("export",new{id=id,budget=0});
     if(id!=selected)return;
-    Clear();files=rendered;format.Items.AddRange(files.Keys.ToArray());format.SelectedItem="compact.md";progress.Value=100;
-    status.ForeColor=ink;status.Text=state=="partial"?"Часть анализа пропущена. Подробности в документе.":"Готово · выберите документ для сохранения";
+    Clear();files=rendered;
+    format.Items.AddRange(studyDocuments.Where(files.ContainsKey).Concat(files.Keys.Where(k=>!studyDocuments.Contains(k))).ToArray());
+    if(files.ContainsKey("notes.md"))format.SelectedItem="notes.md";else if(files.ContainsKey("compact.md"))format.SelectedItem="compact.md";else if(format.Items.Count>0)format.SelectedIndex=0;
+    progress.Value=100;
+    status.ForeColor=ink;status.Text=state=="partial"?"Часть анализа пропущена. Подробности в отчёте обработки.":"Готово · конспект, расшифровка и ресурсы доступны в списке документов";
    }else{
     Clear();progress.Value=0;status.ForeColor=Color.LightSalmon;
     status.Text=state=="cancelled"?"Задача отменена":state=="interrupted"?"Обработка была прервана":"Не удалось обработать источник";
-    preview.Text=Convert.ToString(row["error"]);sub.Text="Исправьте источник и нажмите «Обработать»";
+    preview.Text=Convert.ToString(row["error"]);
+    Uri failedUri;var online=Uri.TryCreate(Convert.ToString(row["source"]),UriKind.Absolute,out failedUri)&&(failedUri.Scheme=="http"||failedUri.Scheme=="https");
+    sub.Text=state=="failed"&&online?"Проверьте публичный доступ; можно выбрать локальный файл или субтитры.":"Исправьте источник и нажмите «Обработать»";
    }
    loaded=id;
   }catch(Exception e){Problem(e);if(++failures>=3)Disconnected("Обработчик не отвечает.");}
@@ -284,18 +308,22 @@ class Studio : Form {
    Launcher.Log("SELFTEST OK: invalid URL rejected");
    source.Text="https://youtu.be/invalid";
    await Submit();
-   for(int i=0;i<60&&loaded=="";i++){await Task.Delay(250);await Poll();}
-   if(loaded==""||!start.Enabled||preview.Text.Length==0)throw new Exception("invalid YouTube ID");
-   Launcher.Log("SELFTEST OK: worker error, window alive");
+   if(!start.Enabled||status.ForeColor!=Color.LightSalmon)throw new Exception("invalid YouTube ID");
+   Launcher.Log("SELFTEST OK: invalid YouTube ID rejected, window alive");
    source.Text=Path.Combine(payload,"tests","synthetic_13min.srt");
    await Submit();
    for(int i=0;i<60&&!save.Enabled;i++){await Task.Delay(250);await Poll();}
-   if(!save.Enabled||preview.Text.Length<1000)throw new Exception("output");
-   Launcher.Log("SELFTEST OK: native SRT export");
+   if(!save.Enabled||!studyDocuments.Take(4).All(files.ContainsKey))throw new Exception("study documents");
+   if(Convert.ToString(format.SelectedItem)!="notes.md"||preview.Text.Length==0)throw new Exception("notes preview");
+   format.SelectedItem="transcript.txt";if(preview.Text.Length==0)throw new Exception("transcript preview");
+   format.SelectedItem="resources.md";if(preview.Text.Length==0)throw new Exception("resources preview");
+   format.SelectedItem="compact.md";if(preview.Text.Length<1000)throw new Exception("output");
+   Launcher.Log("SELFTEST OK: native SRT and study documents export");
    source.Text=Path.Combine(payload,"tests","number.mp4");
    await Submit();
    for(int i=0;i<90&&!save.Enabled;i++){await Task.Delay(250);await Poll();}
-   if(!save.Enabled||!preview.Text.Contains("25")||!preview.Text.Contains("40"))throw new Exception("video OCR");
+   if(!save.Enabled)throw new Exception("video output");
+   format.SelectedItem="full.md";if(!preview.Text.Contains("25")||!preview.Text.Contains("40"))throw new Exception("video OCR");
    Launcher.Log("SELFTEST OK: local video OCR");
    var old=server;old.Kill();await Task.Delay(1200);
    if(!recover.Visible)throw new Exception("recovery control");

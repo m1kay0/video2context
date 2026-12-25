@@ -5,10 +5,10 @@
 <button id="settings"><i data-i="gear"></i>Настройки</button></aside>
 <main><header><button id="menu" aria-label="Меню">☰</button><i data-i="folder"></i><span>Проекты</span><b> / </b><strong id="crumb">Новое видео</strong><button id="local"><em></em>Локальный режим</button></header>
 <div id="connection" hidden><div id="connectionText" role="status" aria-live="polite" aria-atomic="true"></div><button id="reconnect" type="button">Проверить связь</button></div>
-<section id="home"><div class="intro"><canvas id="wave" height="160" width="1360" aria-hidden="true"></canvas><h1>Видео в текст</h1><p>Речь, надписи и действия на экране в одном документе с таймкодами.</p></div>
+<section id="home"><div class="intro"><canvas id="wave" height="160" width="1360" aria-hidden="true"></canvas><h1>Видео в знания</h1><p>Локальный конспект, расшифровка речи и найденные ресурсы с таймкодами.</p></div>
 <form id="create">
-<div class="field"><i data-i="link"></i><input aria-label="Источник" id="src" placeholder="Вставьте ссылку на YouTube" autocomplete="off" required><button type="button" id="pick"><i data-i="folder"></i>Выбрать файл</button></div>
-<div class="sources"><small id="hint">Или перетащите видео, аудио или субтитры SRT / VTT / TXT</small><button type="button" id="pasteText">Вставить расшифровку</button></div>
+<div class="field"><i data-i="link"></i><input aria-label="Источник" id="src" placeholder="Ссылка YouTube, TikTok или Instagram Reels" autocomplete="off" required><button type="button" id="pick"><i data-i="folder"></i>Выбрать файл</button></div>
+<div class="sources"><small id="hint">Публичная ссылка или локальный файл (видео, аудио, SRT / VTT / TXT)</small><button type="button" id="pasteText">Вставить расшифровку</button></div>
 <label class="check" id="capsrow" hidden><input type="checkbox" id="capsOnly">Субтитры YouTube · без скачивания видео и запуска Whisper</label>
 <h3 id="modeTitle">Режим обработки</h3>
 <div id="modes">
@@ -31,6 +31,7 @@
 <section id="review" hidden>
 <div class="row"><h2 id="title"></h2><button class="primary" id="export"><i data-i="out"></i>Экспорт</button></div>
 <div id="warning"></div>
+<div class="documents" aria-label="Просмотр документов"><button type="button" class="document" data-document="notes.md"><strong>Конспект</strong><small>Ключевые фрагменты · без облачного ИИ</small></button><button type="button" class="document" data-document="transcript.txt"><strong>Расшифровка</strong><small>Полный распознанный текст речи</small></button><button type="button" class="document" data-document="resources.md"><strong>Ресурсы</strong><small>Ссылки и GitHub из видео</small></button></div>
 <div class="split"><div id="media"><video id="video" controls preload="metadata"></video><img id="frame" hidden alt="Ключевой кадр"><p id="noVideo"></p><div id="time"></div><canvas id="track" height="110" width="900"></canvas><small>Речь · Экран · Действия · Звуки</small></div>
 <div class="editor"><div class="row"><input type="search" id="search" placeholder="Найти в тексте" aria-label="Поиск"><select id="filter" aria-label="Тип событий"><option value="">Все события</option><option value="speech">Речь</option><option value="screen_text">Экран</option><option value="visual_change">Действия</option><option value="sound">Звуки</option><option value="gap">Проверить</option></select></div>
 <div id="events"></div><div class="row"><small id="count"></small><button id="reset">Вернуть оригинал</button></div></div></div>
@@ -39,8 +40,8 @@
 <dialog id="prefs"><div class="row"><h2>Настройки</h2><button class="close" aria-label="Закрыть">×</button></div>
 <label>Тема<select id="theme"><option value="auto">Системная</option><option value="light">Светлая</option><option value="dark" selected>Тёмная</option></select></label>
 <label class="check"><input type="checkbox" id="motion">Минимум движения</label><h3>Локальные компоненты</h3><div id="checks"></div><p>Whisper загружает модель при первой обработке речи. Windows OCR использует установленные в системе языки. Для описания действий дополнительно нужна Ollama с gemma3:4b.</p></dialog>
-<dialog id="output"><div class="row"><h2>Экспорт</h2><button class="close" aria-label="Закрыть">×</button></div><div class="row"><select id="format" aria-label="Формат"></select><label>Лимит токенов на часть<input id="budget" type="number" min="0" value="0"></label></div>
-<label class="check"><input type="checkbox" id="subset">Только отфильтрованные события</label><small id="stats"></small><textarea id="preview" readonly></textarea>
+<dialog id="output"><div class="row"><h2>Документы и экспорт</h2><button class="close" aria-label="Закрыть">×</button></div><div class="row"><select id="format" aria-label="Документ"></select><label>Лимит токенов на часть<input id="budget" type="number" min="0" value="0"></label></div>
+<label class="check"><input type="checkbox" id="subset">Только отфильтрованные события</label><small id="documentHint" aria-live="polite"></small><small id="stats"></small><textarea id="preview" readonly></textarea>
 <div class="row"><button id="copy">Копировать текст</button><button id="save" class="primary">Сохранить комплект</button></div></dialog>
 <dialog id="note"><h2 id="subject"></h2><p id="msg"></p><textarea id="draft" hidden></textarea><div class="row"><button id="dismiss">Отмена</button><button class="primary" id="ok">Хорошо</button></div></dialog>
 <dialog id="captions"><form id="importCaptions"><div class="row"><h2>Вставить расшифровку</h2><button class="close" type="button" aria-label="Закрыть">×</button></div>

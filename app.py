@@ -41,7 +41,7 @@ if($d.ShowDialog() -eq 'OK'){[Console]::Write($d.FileName)}""")
     return subprocess.check_output(['powershell.exe','-NoProfile','-STA','-Command',code],creationflags=0x08000000).decode('utf8').strip()
 def dispatch(op,p):
     jid=p.get('id','')
-    if op=='protocol-04':return True
+    if op=='protocol-11':return True
     if op=='studio':
         client=p.get('client','')
         if not re.fullmatch('[a-f0-9]{32}',client):raise ValueError('Invalid client')
@@ -72,9 +72,8 @@ def dispatch(op,p):
     if op=='pick':return pick()
     if op=='run':
         s=p['source'].strip().strip('"')
-        if not s.startswith(('https://','http://')):
+        if '://' not in s:
             if s.startswith(('\\\\','//')) or Path(s).suffix.lower() not in SUFFIXES or not Path(s).is_file():raise ValueError('Выберите доступный локальный медиафайл или субтитры.')
-        elif urlsplit(s).hostname not in {'youtube.com','youtu.be','www.youtube.com','m.youtube.com'}:raise ValueError('Нужна ссылка YouTube.')
         return engine.enqueue(s,p['options'],p.get('request_id'))
     if op in ('cancel','retry'):return getattr(engine,op)(jid)
     if op=='result':return engine.result(jid)
@@ -221,7 +220,7 @@ def join_existing(endpoint,native,until):
     key=secrets.token_hex(16)
     supports_lease=contact(url,'host-lease',{'key':key}) if native else False
     if not supports_lease and not contact(url,'list',{}):return False
-    if not contact(url,'protocol-04',{}):
+    if not contact(url,'protocol-11',{}):
         if supports_lease:contact(url,'host-lease',{'key':key,'release':True})
         if native:print('LEGACY',flush=True)
         trace('incompatible app already running')

@@ -5,6 +5,8 @@ from pathlib import Path, PureWindowsPath
 import re
 from urllib.parse import urlsplit
 
+import study
+
 
 LABELS = {"speech": "Речь", "screen_text": "Экран", "visual_change": "Изменение",
           "sound": "Звук", "gap": "Пропуск"}
@@ -33,13 +35,17 @@ def _literal(s):
 def _source(s):
     s = str(s)
     if s.startswith(("http://", "https://")):
-        url = urlsplit(s)
-        if url.hostname and (url.hostname == "youtu.be" or url.hostname.endswith("youtube.com")):
-            from urllib.parse import parse_qs
-            vid = parse_qs(url.query).get("v", [url.path.split("/")[-1]])[0]
-            if re.fullmatch(r"[a-zA-Z0-9_-]{11}", vid):
-                return "https://youtu.be/" + vid
-        return url.hostname or "URL"
+        from media import public_video_source, youtube_id
+        parsed = public_video_source(s)
+        if parsed:
+            platform, canonical, _ = parsed
+            if platform == "YouTube":
+                return "https://youtu.be/" + youtube_id(canonical)
+            return canonical
+        try:
+            return urlsplit(s).hostname or "URL"
+        except ValueError:
+            return "URL"
     return PureWindowsPath(s).name or "Локальный файл"
 
 
@@ -205,6 +211,8 @@ def render(result: dict, budget: int = 0) -> dict[str, str]:
     opts = result.get("options") or {}
     source = _source(result.get("source") or result.get("video_path", ""))
     title = result.get("title") or source
+    if isinstance(title, str) and title.startswith(("http://", "https://")):
+        title = _source(title)
     duration = int(result.get("duration_ms") or max((e["end_ms"] for e in events), default=0))
     start = int(opts.get("start_ms") or 0)
     end = min(duration, int(opts.get("end_ms") or duration)) if duration else int(opts.get("end_ms") or 0)
@@ -223,6 +231,7 @@ def render(result: dict, budget: int = 0) -> dict[str, str]:
         "compact.md": header + "".join(_block(e) for e in compact),
         "events.jsonl": "".join(json.dumps(e, ensure_ascii=False, allow_nan=False) + "\n" for e in events)
     }
+    files.update(study.render(events, source, title, warnings, result.get("state")))
     srt = _srt(events)
     if srt:
         files["speech.srt"] = srt

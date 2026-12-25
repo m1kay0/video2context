@@ -99,19 +99,27 @@ document.ondrop=async e=>{
  if(!await note('Добавить файл?',file.name+' · Копия останется в локальной папке imports. Чтобы работать с оригиналом, нажмите «Выбрать файл».','Добавить'))return;
  home();txt('hint','Копирование…');try{$('src').value=await api('upload',{},file);sourceChanged();txt('hint',file.name)}catch(err){txt('hint','Проверьте файл');throw err}
 };
+function onlineSource(source){
+ try{const u=new URL(source);if(!['http:','https:'].includes(u.protocol))return '';
+ const host=u.hostname.toLowerCase();
+ if(['youtube.com','www.youtube.com','m.youtube.com','music.youtube.com','youtu.be'].includes(host))return 'YouTube';
+ if(['tiktok.com','www.tiktok.com','m.tiktok.com','vm.tiktok.com','vt.tiktok.com'].includes(host))return 'TikTok';
+ if(host==='instagram.com'||host==='www.instagram.com')return 'Instagram Reels';
+ return 'other';}catch{return ''}
+}
 function sourceChanged(){
- const source=$('src').value.trim();
- const sub=/\.(srt|vtt|txt)$/i.test(source);
- $('capsrow').hidden=!/^https?:/i.test(source);
+ const source=$('src').value.trim(),platform=onlineSource(source);
+ const sub=!platform&&/\.(srt|vtt|txt)$/i.test(source);
+ $('capsrow').hidden=platform!=='YouTube';
  const only=!$('capsrow').hidden&&$('capsOnly').checked;
  $('dlrow').hidden=!source||sub||only;
  $('modeTitle').hidden=$('modes').hidden=sub||only;
- txt('hint',sub?'Субтитры с таймкодами. Загрузка моделей не нужна.':'Или перетащите видео, аудио или субтитры SRT / VTT / TXT');
+ txt('hint',sub?'Субтитры с таймкодами. Загрузка моделей не нужна.':platform==='YouTube'?'Публичное видео YouTube. Можно выбрать только субтитры.':platform==='TikTok'||platform==='Instagram Reels'?'Публичное видео '+platform+'. Доступность зависит от платформы.':platform?'Поддерживаются YouTube, TikTok и Instagram Reels.':'Публичная ссылка или локальный файл (видео, аудио, SRT / VTT / TXT)');
  txt('dltext','Загрузить Whisper '+$('model').selectedOptions[0].text+' с Hugging Face, если модели нет на ПК');
 }
 $('src').oninput=$('model').onchange=$('capsOnly').onchange=sourceChanged;
 $('create').onsubmit=async e=>{
- e.preventDefault();const source=$('src').value.trim(),sub=/\.(srt|vtt|txt)$/i.test(source);
+ e.preventDefault();const source=$('src').value.trim(),sub=!onlineSource(source)&&/\.(srt|vtt|txt)$/i.test(source);
  const options={mode:sub?'speech':new FormData(e.target).get('mode'),language:$('lang').value,ocr_lang:$('ocr').value,model:$('model').value,device:$('device').value,vision:$('vision').checked,start_ms:+$('start').value*1000,end_ms:+$('end').value*1000};
  if(options.end_ms&&options.end_ms<=options.start_ms)return note('Проверьте интервал','Конец должен быть позже начала.');
  if(!$('capsrow').hidden&&$('capsOnly').checked){
@@ -137,7 +145,7 @@ async function status(j){
  }
  const box=$('status');box.replaceChildren();txt('crumb',states[j.state]);
  const denied=/\b403\b|forbidden/i.test(j.error||'');
- const youtube=/^https?:/i.test(j.source||'')||/youtube/i.test(j.error||'');
+ const platform=onlineSource(j.source||''),online=!!platform;
  box.dataset.state=j.state;
  node(box,'h2',denied?'Сервер отклонил загрузку':states[j.state]);
  node(box,'p',j.title).className='jobTitle';
@@ -146,8 +154,8 @@ async function status(j){
  let pr=node(box,'progress','');if(j.total){pr.max=j.total;pr.value=j.completed}
  node(box,'button','Отменить',()=>api('cancel',{id:j.id}))
  }else{
-  if(denied||youtube&&j.state==='failed'){
-   node(box,'p',(denied?'Ошибка 403. ':'')+(youtube?'Проверьте, открывается ли ролик на YouTube без входа в аккаунт. ':'')+'Попробуйте ещё раз, выберите видео или субтитры SRT, VTT, TXT. Можно вставить расшифровку с таймкодами.');
+  if(denied||online&&j.state==='failed'){
+   node(box,'p',(denied?'Ошибка 403. ':'')+(online?'Проверьте, доступен ли ролик публично без входа в аккаунт. Если платформа не позволяет получить видео, используйте локальный файл, который вы вправе обработать. ':'')+'Можно также выбрать субтитры SRT, VTT, TXT или вставить расшифровку с таймкодами.');
    if(j.error){const more=node(box,'details','');node(more,'summary','Технические подробности');node(more,'p',j.error)}
   }else if(j.error)node(box,'p',j.error);
   const controls=node(box,'div','');controls.className='jobActions';
@@ -218,29 +226,44 @@ function events(){
 }
 $('search').oninput=$('filter').onchange=events;
 $('reset').onclick=async()=>{if(await note('Вернуть оригинал?','Все ручные правки этого проекта будут отменены.','Вернуть')){await api('edit',{id:current,reset:true});await openJob(current)}};
+const documents={
+ 'notes.md':['Конспект','Локальная выборка ключевых фрагментов; это не сгенерированный ИИ пересказ.'],
+ 'transcript.txt':['Полная расшифровка','Распознанная речь с таймкодами в обработанном интервале.'],
+ 'resources.md':['Ресурсы','Найденные в распознанном тексте ссылки; без проверки в интернете.'],
+ 'resources.json':['Ресурсы (JSON)','Структурированные данные для других приложений.'],
+ 'compact.md':['Компактный контекст','Документ с уменьшенным количеством повторов для ИИ-ассистента.'],
+ 'full.md':['Полный контекст','Все распознанные события речи и экрана.'],
+ 'speech.srt':['Субтитры','Файл субтитров с таймкодами.'],
+ 'report.json':['Отчёт обработки','Покрытие, предупреждения и параметры.'],
+ 'events.jsonl':['События (JSONL)','Поток распознанных событий для других приложений.']
+};
 const params=()=>({id:current,budget:Number($('budget').value),...($('subset').checked?{indices:visible}:{})});
-function preview(){const s=files[$('format').value]||'';$('preview').value=s;txt('stats',s.length+' симв.  ·  ≈ '+Math.ceil(new TextEncoder().encode(s).length/3)+' токенов · оценка по размеру UTF-8')}
-let renderId=0;
-async function render(){
- const seq=++renderId,old=$('format').value;
+function preview(){const name=$('format').value,s=files[name]||'';$('preview').value=s;txt('documentHint',documents[name]?.[1]||'');txt('stats',s.length+' симв.  ·  ≈ '+Math.ceil(new TextEncoder().encode(s).length/3)+' токенов · оценка по размеру UTF-8')}
+let renderId=0,preferredDocument='notes.md';
+async function render(preferred){
+ const seq=++renderId,old=typeof preferred==='string'?preferred:$('format').value||preferredDocument;
+ preferredDocument=old;
  delete $('output').dataset.retry;
  $('copy').disabled=$('save').disabled=true;
- $('preview').value='';txt('stats','Подготовка…');$('format').replaceChildren();
+ $('preview').value='';txt('documentHint','');txt('stats','Подготовка…');$('format').replaceChildren();
  try{
   if(!$('budget').validity.valid||$('budget').value==='')throw Error('Введите целое число от 0.');
   const result=await api('export',params());
   if(seq!==renderId)return;
   files=result;
-  for(let name of Object.keys(files))$('format').add(new Option(name,name));
-  $('format').value=files[old]?old:'compact.md';preview();
+  const names=[...Object.keys(documents),...Object.keys(files).filter(name=>!(name in documents))].filter(name=>Object.prototype.hasOwnProperty.call(files,name));
+  for(const name of names)$('format').add(new Option(documents[name]?documents[name][0]+' · '+name:name,name));
+  $('format').value=names.includes(old)?old:names.includes('notes.md')?'notes.md':names.includes('compact.md')?'compact.md':names[0]||'';preferredDocument=$('format').value;preview();
   $('copy').disabled=$('save').disabled=false;
  }catch(err){if(seq===renderId){
   if(err instanceof ConnectionError)$('output').dataset.retry='1';
   txt('stats',err.message);
  }}
 }
-$('export').onclick=()=>{$('output').showModal();render()};
-$('budget').oninput=$('subset').onchange=render;$('format').onchange=preview;
+function openOutput(name){$('output').showModal();render(name)}
+$('export').onclick=()=>openOutput('notes.md');
+document.querySelectorAll('[data-document]').forEach(button=>button.onclick=()=>{$('subset').checked=false;openOutput(button.dataset.document)});
+$('budget').oninput=$('subset').onchange=render;$('format').onchange=()=>{preferredDocument=$('format').value;preview()};
 $('copy').onclick=async()=>{await navigator.clipboard.writeText($('preview').value);txt('copy','Скопировано');setTimeout(()=>txt('copy','Копировать текст'),1300)};
 $('save').onclick=async()=>{if(await api('save',params()))$('output').close()};
 document.onkeydown=e=>{

@@ -51,7 +51,7 @@ def validate(events, final=True):
 
 
 def versions():
-    info = {"engine": "1.0", "python": platform.python_version()}
+    info = {"engine": "1.1", "python": platform.python_version()}
     for package in ("Pillow", "faster-whisper", "ctranslate2", "opencv-python-headless", "opencv-python",
                     "yt-dlp", "easyocr", "numpy", "av", "rapidocr-onnxruntime", "onnxruntime"):
         try:
@@ -291,9 +291,18 @@ class Engine:
         source = str(source).strip()
         if not source:
             raise ValueError("Укажите источник")
+        platform=None
         if "://" not in source:
             source = str(Path(source).expanduser().absolute())
+        else:
+            from media import public_video_source
+            parsed=public_video_source(source)
+            if not parsed:
+                raise ValueError("Укажите ссылку на один публичный ролик YouTube, TikTok или Instagram Reels.")
+            platform,source,_=parsed
         opts = {**DEFAULTS, **(options or {})}
+        if opts.get("captions_only") and platform!="YouTube":
+            raise ValueError("Режим «Субтитры YouTube» работает только со ссылками YouTube.")
         for k, allowed in CHOICES.items():
             if opts[k] not in allowed:
                 raise ValueError(f"Недопустимое значение {k}")

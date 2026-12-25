@@ -12,9 +12,10 @@ import shutil
 import subprocess
 import sys
 import urllib.request
+from urllib.error import HTTPError
 import wave
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urljoin
 
 LANG = dict(ru='rus', en='eng', uk='ukr', pl='pol', es='spa')
 STAMP = r'(?:(?:\d+):)?\d{2}:[0-5]\d[.,]\d{3}'
@@ -41,6 +42,74 @@ def youtube_id(url):
         return candidate if re.fullmatch('[A-Za-z0-9_-]{11}', candidate) else None
     except ValueError:
         return None
+
+
+# Only single public videos from these platforms are eligible. No generic extractor,
+# account authentication, cookies, user-supplied headers, or profile/playlist imports.
+def public_video_source(url):
+    """Return (platform, tracking-free HTTPS URL, is_short_link), or None."""
+    if not isinstance(url,str):
+        return None
+    url=url.strip()
+    if len(url)>4096 or re.search(r'[\s\\\x00-\x1f\x7f]',url):
+        return None
+    try:
+        u=urlsplit(url)
+        host=u.hostname
+        # Exclude userinfo, explicit ports, and host suffix spoofing.
+        if u.scheme not in ('http','https') or not host or u.netloc.lower()!=host:
+            return None
+    except ValueError:
+        return None
+    vid=youtube_id(url)
+    if vid:
+        return 'YouTube','https://www.youtube.com/watch?v='+vid,False
+    if host in ('tiktok.com','www.tiktok.com','m.tiktok.com'):
+        video=re.fullmatch(r'/@([A-Za-z0-9._]{1,30})/video/([0-9]{10,25})/?',u.path)
+        if video:
+            return 'TikTok','https://www.tiktok.com/@'+video[1]+'/video/'+video[2],False
+        short=re.fullmatch(r'/t/([A-Za-z0-9]{3,30})/?',u.path)
+        if short:
+            return 'TikTok','https://www.tiktok.com/t/'+short[1]+'/',True
+    if host in ('vm.tiktok.com','vt.tiktok.com'):
+        short=re.fullmatch(r'/([A-Za-z0-9]{3,30})/?',u.path)
+        if short:
+            return 'TikTok','https://'+host+'/'+short[1]+'/',True
+    if host in ('instagram.com','www.instagram.com'):
+        reel=re.fullmatch(r'/reel/([A-Za-z0-9_-]{3,50})/?',u.path)
+        if reel:
+            return 'Instagram','https://www.instagram.com/reel/'+reel[1]+'/',False
+    return None
+
+
+def _resolve_tiktok_short(url,tick):
+    """Resolve public share links without following redirects outside TikTok."""
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):
+            return None
+    opener=urllib.request.build_opener(NoRedirect())
+    seen=set()
+    for _ in range(5):
+        tick('Проверка ссылки TikTok',0,None)
+        if url in seen:
+            break
+        seen.add(url)
+        request=urllib.request.Request(url,method='GET',headers={'User-Agent':'Video2Context/1.1'})
+        try:
+            with opener.open(request,timeout=12):
+                break  # Only an actual redirect establishes a canonical video URL.
+        except HTTPError as exc:
+            with exc:
+                if exc.code not in (301,302,303,307,308):
+                    raise RuntimeError(f'TikTok вернул HTTP {exc.code}.') from None
+                location=exc.headers.get('Location','')
+            target=public_video_source(urljoin(url,location)) if location else None
+            if not target or target[0]!='TikTok':
+                raise ValueError('Короткая ссылка не ведёт на публичное видео TikTok.')
+            _,url,short=target
+            if not short:
+                return url
+    raise ValueError('Не удалось раскрыть короткую ссылку TikTok. Вставьте полную ссылку на видео.')
 
 
 def _event(kind, t, end, text, source, ref, **extra):
@@ -227,7 +296,13 @@ def _public_vtt(vid, folder, opt, tick, config):
 
 
 def _download(source, folder, opt, tick):
-    vid = youtube_id(source)
+    parsed=public_video_source(source)
+    if not parsed:
+        raise ValueError('Укажите ссылку на один публичный ролик YouTube, TikTok или Instagram Reels.')
+    platform,canonical,short=parsed
+    vid=youtube_id(canonical) if platform=='YouTube' else None
+    if opt.get('captions_only') and platform!='YouTube':
+        raise ValueError('Режим «Субтитры YouTube» работает только со ссылками YouTube.')
     if vid and opt.get('captions_only'):
         try:
             track=_public_vtt(vid,folder,opt,tick,{'js_runtimes':_js_runtimes()})
@@ -239,12 +314,17 @@ def _download(source, folder, opt, tick):
             raise RuntimeError('YouTube не вернул публичные субтитры. Вставьте текст с таймкодами или выберите локальный файл.')
         opt['_youtube_captions']['reason']='Режим «Субтитры YouTube».'
         return track
-    if not vid:
-        raise ValueError('Укажите ссылку на один публичный ролик YouTube.')
     try:
         import yt_dlp
     except ImportError:
-        raise RuntimeError('Для YouTube установите yt-dlp или откройте локальный файл.') from None
+        raise RuntimeError('Для онлайн-видео установите yt-dlp или откройте локальный файл.') from None
+    if short:
+        try:
+            canonical=_resolve_tiktok_short(canonical,tick)
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            raise RuntimeError('TikTok. Не удалось раскрыть короткую ссылку. '+_failure(exc)) from None
     rejected = []
     def report(d):
         tick('download', d.get('downloaded_bytes') or 0,
@@ -256,8 +336,15 @@ def _download(source, folder, opt, tick):
         tick('download', 0, None)
         if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming'):
             return reject('Дождитесь окончания трансляции.')
-        if info.get('availability') not in (None, 'public'):
-            return reject('Доступны только публичные ролики.')
+        if (info.get('availability') not in (None, 'public') or info.get('has_drm')
+                or (info.get('age_limit') or 0)>=18):
+            return reject('Доступны только публичные ролики без возрастных ограничений и DRM.')
+        if info.get('_type') in ('playlist','multi_video') or info.get('entries') is not None:
+            return reject('Укажите ссылку на отдельное видео, не на профиль или плейлист.')
+        if platform=='TikTok' and info.get('id') and str(info['id'])!=canonical.rsplit('/',1)[-1]:
+            return reject('Полученный идентификатор TikTok не совпадает с исходным видео.')
+        if platform!='YouTube' and info.get('extractor_key') and info['extractor_key']!=platform:
+            return reject('Источник изменился. Допускаются только выбранные публичные платформы.')
         size = info.get('filesize') or info.get('filesize_approx')
         if size and size*2 > shutil.disk_usage(folder).free:
             return reject('Недостаточно места для загрузки.')
@@ -265,6 +352,9 @@ def _download(source, folder, opt, tick):
     fmt = 'b[ext=mp4]/b'
     if opt.get('mode') == 'speech':
         fmt = 'ba[ext=m4a]/ba/b'
+    elif platform!='YouTube':
+        # Prefer an already muxed social video; never silently drop its audio.
+        fmt = 'b[ext=mp4]/b'
     elif ffmpeg:
         fmt = 'bv[vcodec^=avc1][height<=1080]+ba[ext=m4a]/bv[ext=mp4][height<=1080]+ba[ext=m4a]/bv[height<=1080]+ba/'+fmt
     else:
@@ -276,10 +366,15 @@ def _download(source, folder, opt, tick):
     if ffmpeg:
         config['ffmpeg_location'] = ffmpeg
     config.update(js_runtimes=_js_runtimes(),logger=_QuietYDL())
+    if platform!='YouTube':
+        config['allowed_extractors']=[platform]
     tick('download',0,None)
     try:
         with yt_dlp.YoutubeDL(config) as ydl:
-            item = ydl.extract_info('https://www.youtube.com/watch?v='+vid, download=True)
+            if platform=='YouTube':
+                item=ydl.extract_info(canonical,download=True)
+            else:
+                item=ydl.extract_info(canonical,download=True,ie_key=platform)
             if not item or rejected or check(item):
                 raise RuntimeError('Видео отфильтровано.')
             # The postprocessor may have remuxed into a different container.
@@ -292,13 +387,13 @@ def _download(source, folder, opt, tick):
                 for old in set(paths):
                     if old.name.startswith('source.') and old!=path:
                         old.unlink(missing_ok=True)
-                return path,item.get('title') or vid
+                return path,item.get('title') or item.get('id') or platform
             files.extend([item.get('filepath'), ydl.prepare_filename(item)])
             path = next((Path(p) for p in files if p and Path(p).parent.resolve()==folder
                          and Path(p).is_file() and Path(p).stat().st_size), None)
             if not path:
                 raise RuntimeError('Загрузка завершена без итогового файла. Проверьте FFmpeg.')
-            return path, item.get('title') or vid
+            return path,item.get('title') or item.get('id') or platform
     except InterruptedError:
         raise
     except Exception as exc:
@@ -307,7 +402,7 @@ def _download(source, folder, opt, tick):
             raise RuntimeError(rejected[-1]) from None
         msg = str(exc).lower()
         protected=any(reason in msg for reason in ('sign in','private video','members-only','age-restricted','drm','geo-restricted'))
-        if not protected and ('403' in msg or 'requested format' in msg or 'no video formats' in msg):
+        if platform=='YouTube' and not protected and ('403' in msg or 'requested format' in msg or 'no video formats' in msg):
             reason='YouTube вернул HTTP 403.' if '403' in msg else 'Нет доступной дорожки YouTube.'
             try:
                 fallback=_public_vtt(vid,folder,opt,tick,config)
@@ -327,8 +422,9 @@ def _download(source, folder, opt, tick):
         elif 'permission' in msg or 'no space' in msg:
             hint = 'Проверьте доступ и свободное место на диске.'
         else:
-            hint = 'Проверьте сеть, обновите yt-dlp и Deno или выберите локальный файл.'
-        raise RuntimeError(f'YouTube. {hint} {_failure(exc)}') from None
+            hint = ('Проверьте сеть, обновите yt-dlp и Deno или выберите локальный файл.'
+                    if platform=='YouTube' else 'Проверьте доступность публичного ролика и версию yt-dlp; можно выбрать локальный файл.')
+        raise RuntimeError(f'{platform}. {hint} {_failure(exc)}') from None
 
 
 def _open(path):
