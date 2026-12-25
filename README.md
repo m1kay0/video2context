@@ -2,7 +2,7 @@
 
 **Turn a video into timestamped Markdown for an AI assistant.** Video2Context transcribes speech, reads text from changing frames and puts both on one timeline. Share a compact document with your assistant and keep the detailed transcript on your PC.
 
-**Windows x64** · **v1.0.0** · [Releases](https://github.com/m1kay0/video2context/releases) · [Patch notes](CHANGELOG.md) · [Run from source](#run-from-source)
+**[Download for Windows x64 · v1.0.0 (125 MB)](https://github.com/m1kay0/video2context/releases/download/v1.0.0/Video2Context-1.0.0.exe)** · [SHA-256](https://github.com/m1kay0/video2context/releases/download/v1.0.0/SHA256SUMS.txt) · [Releases](https://github.com/m1kay0/video2context/releases) · [Patch notes](CHANGELOG.md) · [Run from source](#run-from-source)
 
 ![Video2Context desktop workspace with source controls and document preview](docs/images/video2context.png)
 
