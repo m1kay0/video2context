@@ -17,3 +17,4 @@ Thumbs.db
 
 # Local authentication material; never commit.
 *.cookies.txt
+web-data/

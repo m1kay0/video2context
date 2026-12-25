@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#141518"><title>Video2Context</title>
+<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head><body>
+<section id="login" class="login" hidden>
+  <div class="login-card"><div class="brand"><span class="logo">V</span> Video2Context</div>
+  <h1>Вход в библиотеку</h1><p>Введите пароль вашего сервера.</p>
+  <form id="login-form"><label>Пароль<input id="password" type="password" autocomplete="current-password" required></label><button class="primary">Войти</button><p id="login-error" role="alert"></p></form></div>
+</section>
+<div id="workspace" class="workspace" hidden>
+  <aside><div class="brand"><span class="logo">V</span> Video2Context</div>
+    <button class="primary new" id="new">+ Новое видео</button>
+    <div class="sidebar-head"><span>Библиотека</span><span id="job-count"></span></div>
+    <input id="search" type="search" placeholder="Поиск по проектам" aria-label="Поиск по проектам">
+    <nav id="jobs" aria-label="Проекты"></nav>
+    <div class="sidebar-foot"><span class="server-label"><i></i> Серверная обработка</span><button id="logout" class="secondary">Выйти</button></div>
+  </aside>
+  <main>
+    <header><span id="breadcrumb">Новый проект</span><span id="connection" role="status">Подключение</span></header>
+    <div id="notice" role="status" hidden></div>
+    <section id="create" class="content">
+      <h1>Видео в знания</h1><p class="lead">Добавьте видео, чтобы получить расшифровку, конспект, текст с экрана и найденные ресурсы.</p>
+      <form id="create-form" class="panel">
+        <label for="url">Ссылка на видео</label><div class="url-row"><input id="url" type="url" placeholder="YouTube, TikTok или Instagram Reels"><button id="paste" type="button" class="secondary">Вставить</button></div>
+        <div class="upload-row"><span>или</span><label class="file-button" for="file">Выбрать файл</label><input id="file" type="file" accept=".mp4,.webm,.mov,.mkv,.wav,.mp3,.m4a,.avi,.flac,.ogg,.txt,.srt,.vtt"><span id="file-name">До 256 МБ</span></div>
+        <div class="options"><label>Режим<select id="mode"><option value="balanced">Речь и экран</option><option value="speech">Только речь</option><option value="detail">Подробный анализ</option></select></label>
+        <label>Модель Whisper<select id="model"><option value="base">Base — стандарт</option><option value="tiny">Tiny — быстрее</option><option value="small">Small — точнее</option></select></label>
+        <label>Язык речи<select id="lang"><option value="auto">Авто</option><option value="ru">Русский</option><option value="uk">Українська</option><option value="en">English</option><option value="pl">Polski</option><option value="es">Español</option></select></label>
+        <label>Язык экрана<select id="ocr"><option value="ru">Русский</option><option value="uk">Українська</option><option value="en">English</option><option value="pl">Polski</option><option value="es">Español</option></select></label></div>
+        <label class="check" id="caps-row" hidden><input id="caps" type="checkbox"> Только субтитры YouTube (без аудио и кадров)</label>
+        <label class="check"><input id="refresh" type="checkbox"> Обработать заново, даже если видео уже есть в библиотеке</label>
+        <button id="submit" class="primary run">Обработать видео <span>→</span></button>
+        <p id="create-error" role="alert"></p>
+        <small>Задача продолжится на сервере после закрытия окна. Используйте видео, которые вправе обработать.</small>
+      </form>
+    </section>
+    <section id="project" class="content" hidden>
+      <div class="project-head"><div><p id="source"></p><h1 id="project-title"></h1></div><a id="download" class="primary" hidden>Скачать ZIP</a></div>
+      <div id="status-card" class="panel status"><div class="status-head"><strong id="status"></strong><button id="cancel" class="secondary" hidden>Отменить</button></div><p id="stage"></p><progress id="progress"></progress><p id="error" role="alert"></p></div>
+      <div id="results" hidden>
+        <div id="metrics" class="metrics"></div>
+        <div id="warnings" role="status" hidden></div>
+        <div class="results-grid">
+          <div class="panel documents"><div id="tabs" role="group" aria-label="Документы"><button data-doc="notes.md">Конспект</button><button data-doc="transcript.txt">Расшифровка</button><button data-doc="resources.md">Ресурсы</button><button data-doc="full.md">Контекст</button></div>
+            <div class="doc-head"><span id="doc-title"></span><button id="copy" class="secondary">Копировать</button></div><pre id="doc" tabindex="0"></pre></div>
+          <div class="panel evidence"><h2>Видео и кадры</h2><video id="video" controls preload="metadata" hidden></video><p id="no-media">Видеодорожка недоступна.</p><div id="frames"></div></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+</body></html>

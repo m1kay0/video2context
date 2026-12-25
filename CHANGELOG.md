@@ -4,6 +4,15 @@ Each tagged release has a dated entry here and matching patch notes on GitHub Re
 
 ## Unreleased
 
+## 2.0.0-alpha.1 — 2026-12-26 (v2-web branch)
+
+- Add a private single-user, installable browser workspace with server-side processing, persistent queue and library.
+- Reuse the desktop media engine and study exports; add video and key-frame preview, transcript and document viewing, and ZIP export.
+- Add content-addressed upload deduplication and explicit reuse of matching completed/active jobs, with a refresh option.
+- Record processing metrics and provide an optional faster Whisper model preset.
+- Add Docker/Compose deployment, single-user session authentication, same-origin checks, bounded uploads and worker deadline.
+- No hosted production service, GPU benchmark, social platform access guarantee or multi-user release yet.
+
 ## 1.1.1 — 2026-12-26
 
 - Update yt-dlp to 2026.12.12 and include Node.js 24 with the official Windows build for supported YouTube JavaScript processing.

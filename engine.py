@@ -174,12 +174,15 @@ def isolated(source, folder, opts, progress, cancelled, checkpoint, analyzer=Non
     cleanup = None
     response = None
     stop_at = None
+    deadline = time.monotonic()+opts["_timeout_s"] if opts.get("_timeout_s") else None
     try:
         proc.start()
         writer.close()
         cleanup = _windows_job(proc)
         reader.send_bytes(b"start")
         while True:
+            if deadline is not None and time.monotonic()>=deadline:
+                raise RuntimeError("Превышено время обработки веб-задачи.")
             if cancelled():
                 if stop_at is None:
                     stop_at = time.monotonic() + 1
@@ -499,14 +502,15 @@ class Engine:
                                   opts["vision"], opts.get("vision_model")]),
                 "all": digest([base, "all", opts]),
             }
-            data = restore(self._read(keys["all"]))
-            if data is None:
-                for k in ("speech", "screen"):
-                    part = self._read(keys[k])
-                    if k == "screen":
-                        part = restore(part)
-                    if part is not None:
-                        cached[k] = part
+            if not opts.get("refresh"):
+                data = restore(self._read(keys["all"]))
+                if data is None:
+                    for k in ("speech", "screen"):
+                        part = self._read(keys[k])
+                        if k == "screen":
+                            part = restore(part)
+                        if part is not None:
+                            cached[k] = part
 
         def checkpoint(name, events):
             if name in ("speech", "screen") and name in keys:
