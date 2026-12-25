@@ -1,0 +1,52 @@
+<!doctype html><html lang="ru" class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Video2Context</title><link rel="stylesheet" href="style.css"></head><body>
+<aside><div class="brand"><svg viewBox="0 0 34 32"><path d="M2 12v8M9 5v22M16 3v26M23 7v18M30 13v6" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>Video2Context</div>
+<button id="new"><i data-i="plus"></i>Новое видео</button>
+<h4>Проекты</h4><div id="jobs"></div>
+<button id="settings"><i data-i="gear"></i>Настройки</button></aside>
+<main><header><button id="menu" aria-label="Меню">☰</button><i data-i="folder"></i><span>Проекты</span><b> / </b><strong id="crumb">Новое видео</strong><button id="local"><em></em>Локальный режим</button></header>
+<div id="connection" hidden><div id="connectionText" role="status" aria-live="polite" aria-atomic="true"></div><button id="reconnect" type="button">Проверить связь</button></div>
+<section id="home"><div class="intro"><canvas id="wave" height="160" width="1360" aria-hidden="true"></canvas><h1>Видео в текст</h1><p>Речь, надписи и действия на экране в одном документе с таймкодами.</p></div>
+<form id="create">
+<div class="field"><i data-i="link"></i><input aria-label="Источник" id="src" placeholder="Вставьте ссылку на YouTube" autocomplete="off" required><button type="button" id="pick"><i data-i="folder"></i>Выбрать файл</button></div>
+<div class="sources"><small id="hint">Или перетащите видео, аудио или субтитры SRT / VTT / TXT</small><button type="button" id="pasteText">Вставить расшифровку</button></div>
+<label class="check" id="capsrow" hidden><input type="checkbox" id="capsOnly">Субтитры YouTube · без скачивания видео и запуска Whisper</label>
+<h3 id="modeTitle">Режим обработки</h3>
+<div id="modes">
+<label><input name="mode" value="speech" type="radio"><i data-i="mic"></i><strong>Речь</strong><span>Расшифровка с таймкодами</span></label>
+<label><input name="mode" value="balanced" type="radio" checked><i data-i="layers"></i><strong>Баланс</strong><span>Речь и текст на экране</span></label>
+<label><input name="mode" value="detail" type="radio"><i data-i="scan"></i><strong>Подробный</strong><span>Частая проверка кадров и звуков</span></label>
+</div>
+<details id="more"><summary><i data-i="sliders"></i>Параметры обработки</summary><div class="grid">
+<label>Язык речи<select id="lang"><option value="auto">Автоопределение</option></select></label>
+<label>Язык экрана<select id="ocr"></select></label>
+<label>Модель Whisper<select id="model"><option value="tiny">Tiny · ≈ 75 МБ</option><option value="base" selected>Base · ≈ 145 МБ</option><option value="small">Small · ≈ 485 МБ</option></select></label>
+<label>Устройство<select id="device"><option value="auto">Автоматически</option><option>cpu</option><option>cuda</option></select></label>
+<label>Начало, сек<input type="number" id="start" min="0" value="0"></label>
+<label>Конец, сек<input type="number" id="end" min="0" placeholder="До конца"></label></div>
+<label class="check"><input id="vision" type="checkbox">Описание действий через локальную Ollama · gemma3:4b</label></details>
+<label class="check" id="dlrow" hidden><input id="dl" type="checkbox" checked><span id="dltext"></span></label>
+<button class="primary" id="run">Обработать<i data-i="arrow"></i></button>
+</form></section>
+<section id="status" hidden></section>
+<section id="review" hidden>
+<div class="row"><h2 id="title"></h2><button class="primary" id="export"><i data-i="out"></i>Экспорт</button></div>
+<div id="warning"></div>
+<div class="split"><div id="media"><video id="video" controls preload="metadata"></video><img id="frame" hidden alt="Ключевой кадр"><p id="noVideo"></p><div id="time"></div><canvas id="track" height="110" width="900"></canvas><small>Речь · Экран · Действия · Звуки</small></div>
+<div class="editor"><div class="row"><input type="search" id="search" placeholder="Найти в тексте" aria-label="Поиск"><select id="filter" aria-label="Тип событий"><option value="">Все события</option><option value="speech">Речь</option><option value="screen_text">Экран</option><option value="visual_change">Действия</option><option value="sound">Звуки</option><option value="gap">Проверить</option></select></div>
+<div id="events"></div><div class="row"><small id="count"></small><button id="reset">Вернуть оригинал</button></div></div></div>
+</section>
+</main>
+<dialog id="prefs"><div class="row"><h2>Настройки</h2><button class="close" aria-label="Закрыть">×</button></div>
+<label>Тема<select id="theme"><option value="auto">Системная</option><option value="light">Светлая</option><option value="dark" selected>Тёмная</option></select></label>
+<label class="check"><input type="checkbox" id="motion">Минимум движения</label><h3>Локальные компоненты</h3><div id="checks"></div><p>Whisper загружает модель при первой обработке речи. Windows OCR использует установленные в системе языки. Для описания действий дополнительно нужна Ollama с gemma3:4b.</p></dialog>
+<dialog id="output"><div class="row"><h2>Экспорт</h2><button class="close" aria-label="Закрыть">×</button></div><div class="row"><select id="format" aria-label="Формат"></select><label>Лимит токенов на часть<input id="budget" type="number" min="0" value="0"></label></div>
+<label class="check"><input type="checkbox" id="subset">Только отфильтрованные события</label><small id="stats"></small><textarea id="preview" readonly></textarea>
+<div class="row"><button id="copy">Копировать текст</button><button id="save" class="primary">Сохранить комплект</button></div></dialog>
+<dialog id="note"><h2 id="subject"></h2><p id="msg"></p><textarea id="draft" hidden></textarea><div class="row"><button id="dismiss">Отмена</button><button class="primary" id="ok">Хорошо</button></div></dialog>
+<dialog id="captions"><form id="importCaptions"><div class="row"><h2>Вставить расшифровку</h2><button class="close" type="button" aria-label="Закрыть">×</button></div>
+<label for="transcript">Скопируйте текст с таймкодами и вставьте его сюда.</label>
+<textarea required id="transcript" placeholder="[0:02] Начало выступления&#10;[0:05] Следующая фраза"></textarea>
+<small id="importProblem" role="alert"></small>
+<div class="row"><button type="button" class="close cancelText">Отмена</button><button type="submit" class="primary" id="submitText">Импортировать</button></div>
+</form></dialog>
+<script src="app.js"></script></body></html>
