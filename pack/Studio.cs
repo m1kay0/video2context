@@ -16,7 +16,7 @@ class Studio : Form {
  readonly Color canvas=Color.FromArgb(23,24,27),surface=Color.FromArgb(39,41,46);
  TextBox source=new TextBox(),preview=new TextBox();
  ComboBox mode=new ComboBox(),model=new ComboBox(),language=new ComboBox(),project=new ComboBox(),format=new ComboBox();
- CheckBox download=new CheckBox(),vision=new CheckBox();
+ CheckBox download=new CheckBox(),vision=new CheckBox(),tikSession=new CheckBox();
  Label status,sub;
  Button start,cancel,copy,save,open,recover;
  ProgressBar progress=new ProgressBar();
@@ -53,7 +53,7 @@ class Studio : Form {
  }
  public Studio(bool test){
   smoke=test;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
-  Font=new Font("Segoe UI",10);Text="Video2Context   •   1.1.0";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Font=new Font("Segoe UI",10);Text="Video2Context   •   1.1.1";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=canvas;ForeColor=ink;StartPosition=FormStartPosition.CenterScreen;
   ClientSize=new Size(960,710);MinimumSize=new Size(780,600);AutoScroll=true;AutoScrollMinSize=new Size(950,690);
   Controls.Add(new PictureBox{Image=Icon.ToBitmap(),Location=new Point(32,19),Size=new Size(32,32),SizeMode=PictureBoxSizeMode.Zoom});
@@ -78,10 +78,13 @@ class Studio : Form {
   Combo(language,622,179,306,"Русский","English","Українська","Polski","Español");
   AddCheck(download,"Загрузить Whisper с Hugging Face, если модели нет",32,218,476,true);
   AddCheck(vision,"Описание действий через Ollama · gemma3:4b",518,218,410,false);
+  AddCheck(tikSession,"Сессия TikTok · %LOCALAPPDATA%\\Video2Context\\tiktok.cookies.txt",32,245,896,false);
+  tikSession.Visible=false;
+  source.TextChanged+=delegate{Uri u;tikSession.Visible=Uri.TryCreate(source.Text,UriKind.Absolute,out u)&&(u.Host=="tiktok.com"||u.Host.EndsWith(".tiktok.com"));if(!tikSession.Visible)tikSession.Checked=false;};
   mode.SelectedIndexChanged+=delegate{vision.Enabled=language.Enabled=mode.SelectedIndex!=2;};
-  status=LabelAt("Подготовка приложения…",32,257,720,40,10,true);
-  cancel=Btn("Отменить",778,259,150);cancel.Click+=async delegate{try{await Post("cancel",new{id=selected});}catch(Exception e){Problem(e);}};
-  recover=Btn("Перезапустить",778,259,150,true);recover.Visible=false;recover.Click+=async delegate{await Boot();};
+  status=LabelAt("Подготовка приложения…",32,274,720,28,10,true);
+  cancel=Btn("Отменить",778,274,150);cancel.Click+=async delegate{try{await Post("cancel",new{id=selected});}catch(Exception e){Problem(e);}};
+  recover=Btn("Перезапустить",778,274,150,true);recover.Visible=false;recover.Click+=async delegate{await Boot();};
   progress.SetBounds(32,304,896,6);Controls.Add(progress);
   LabelAt("Проекты",32,324,470,24,10,true);LabelAt("Конспект · Расшифровка · Ресурсы",526,324,400,24,10,true);
   Combo(project,32,352,482);Combo(format,526,352,402);
@@ -241,7 +244,7 @@ class Studio : Form {
   if(String.IsNullOrWhiteSpace(source.Text)){source.Focus();status.Text="Вставьте ссылку или выберите файл.";return;}
   submitting=true;start.Enabled=false;
   try{
-   var options=new{mode=new[]{"balanced","detail","speech"}[mode.SelectedIndex],model=new[]{"base","tiny","small"}[model.SelectedIndex],ocr_lang=new[]{"ru","en","uk","pl","es"}[language.SelectedIndex],device="auto",allow_download=download.Checked,vision=vision.Checked&&vision.Enabled};
+   var options=new{mode=new[]{"balanced","detail","speech"}[mode.SelectedIndex],model=new[]{"base","tiny","small"}[model.SelectedIndex],ocr_lang=new[]{"ru","en","uk","pl","es"}[language.SelectedIndex],device="auto",allow_download=download.Checked,vision=vision.Checked&&vision.Enabled,tiktok_session=tikSession.Visible&&tikSession.Checked};
    selected=(string)await Post("run",new{source=source.Text.Trim(),options=options,request_id=Guid.NewGuid().ToString("N")});loaded="";Clear();status.Text="Задание добавлено";status.ForeColor=ink;
   }catch(Exception e){Problem(e);}finally{submitting=false;start.Enabled=url!=null;}
   await Poll();
@@ -292,7 +295,7 @@ class Studio : Form {
     status.Text=state=="cancelled"?"Задача отменена":state=="interrupted"?"Обработка была прервана":"Не удалось обработать источник";
     preview.Text=Convert.ToString(row["error"]);
     Uri failedUri;var online=Uri.TryCreate(Convert.ToString(row["source"]),UriKind.Absolute,out failedUri)&&(failedUri.Scheme=="http"||failedUri.Scheme=="https");
-    sub.Text=state=="failed"&&online?"Проверьте публичный доступ; можно выбрать локальный файл или субтитры.":"Исправьте источник и нажмите «Обработать»";
+    sub.Text=state=="failed"&&online?"Проверьте доступ в браузере; TikTok поддерживает локальную сессию.":"Исправьте источник и нажмите «Обработать»";
    }
    loaded=id;
   }catch(Exception e){Problem(e);if(++failures>=3)Disconnected("Обработчик не отвечает.");}

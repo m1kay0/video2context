@@ -41,7 +41,7 @@ if($d.ShowDialog() -eq 'OK'){[Console]::Write($d.FileName)}""")
     return subprocess.check_output(['powershell.exe','-NoProfile','-STA','-Command',code],creationflags=0x08000000).decode('utf8').strip()
 def dispatch(op,p):
     jid=p.get('id','')
-    if op=='protocol-11':return True
+    if op=='protocol-111':return True
     if op=='studio':
         client=p.get('client','')
         if not re.fullmatch('[a-f0-9]{32}',client):raise ValueError('Invalid client')
@@ -68,7 +68,7 @@ def dispatch(op,p):
         return True
     if op=='check':
         ocr=ROOT/'Ocr.exe'
-        return {k:find_spec(k) is not None for k in ['av','PIL','faster_whisper','yt_dlp','numpy']} | {'Windows OCR':ocr.exists(),'tesseract':bool(shutil.which('tesseract') or Path('C:/Program Files/Tesseract-OCR/tesseract.exe').exists()),'ollama':bool(shutil.which('ollama')),'ffmpeg':bool(shutil.which('ffmpeg')),'home':str(HOME)}
+        return {k:find_spec(k) is not None for k in ['av','PIL','faster_whisper','yt_dlp','numpy']} | {'Windows OCR':ocr.exists(),'tesseract':bool(shutil.which('tesseract') or Path('C:/Program Files/Tesseract-OCR/tesseract.exe').exists()),'ollama':bool(shutil.which('ollama')),'ffmpeg':bool(shutil.which('ffmpeg')),'home':str(HOME),'js_runtime':bool(__import__('media')._js_runtimes()),'tiktok_session_file':(HOME/'tiktok.cookies.txt').is_file()}
     if op=='pick':return pick()
     if op=='run':
         s=p['source'].strip().strip('"')
@@ -220,7 +220,7 @@ def join_existing(endpoint,native,until):
     key=secrets.token_hex(16)
     supports_lease=contact(url,'host-lease',{'key':key}) if native else False
     if not supports_lease and not contact(url,'list',{}):return False
-    if not contact(url,'protocol-11',{}):
+    if not contact(url,'protocol-111',{}):
         if supports_lease:contact(url,'host-lease',{'key':key,'release':True})
         if native:print('LEGACY',flush=True)
         trace('incompatible app already running')

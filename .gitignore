@@ -14,3 +14,6 @@ demo-output/
 .vscode/
 .idea/
 Thumbs.db
+
+# Local authentication material; never commit.
+*.cookies.txt

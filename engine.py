@@ -15,7 +15,7 @@ import time
 import uuid
 
 DEFAULTS = dict(mode="balanced", language="auto", model="base", device="auto",
-                start_ms=0, end_ms=0, ocr_lang="ru", vision=False, allow_download=False)
+                start_ms=0, end_ms=0, ocr_lang="ru", vision=False, allow_download=False, tiktok_session=False)
 CHOICES = dict(mode=("speech", "balanced", "detail"),
                language=("auto", "ru", "en", "uk", "pl", "es"),
                model=("tiny", "base", "small"), device=("auto", "cpu", "cuda"))
@@ -51,7 +51,7 @@ def validate(events, final=True):
 
 
 def versions():
-    info = {"engine": "1.1", "python": platform.python_version()}
+    info = {"engine": "1.1.1", "python": platform.python_version()}
     for package in ("Pillow", "faster-whisper", "ctranslate2", "opencv-python-headless", "opencv-python",
                     "yt-dlp", "easyocr", "numpy", "av", "rapidocr-onnxruntime", "onnxruntime"):
         try:
@@ -301,6 +301,8 @@ class Engine:
                 raise ValueError("Укажите ссылку на один публичный ролик YouTube, TikTok или Instagram Reels.")
             platform,source,_=parsed
         opts = {**DEFAULTS, **(options or {})}
+        if not isinstance(opts["tiktok_session"], bool) or (opts["tiktok_session"] and platform!="TikTok"):
+            raise ValueError("Локальная сессия предназначена только для TikTok.")
         if opts.get("captions_only") and platform!="YouTube":
             raise ValueError("Режим «Субтитры YouTube» работает только со ссылками YouTube.")
         for k, allowed in CHOICES.items():

@@ -7,7 +7,7 @@ using System.Reflection;
 using System.Threading;
 using System.Drawing;
 [assembly:AssemblyTitle("Video2Context")]
-[assembly:AssemblyVersion("1.1.0.0")]
+[assembly:AssemblyVersion("1.1.1.0")]
 class Launcher{
  public static string home;
  static string Extract(string name,string version){
@@ -33,7 +33,7 @@ class Launcher{
   using(var mutex=new Mutex(false,@"Local\Video2Context-setup-v02")){
    try{if(!mutex.WaitOne(120000))throw new TimeoutException();}catch(AbandonedMutexException){}
    try{
-    string py=Path.Combine(Extract("runtime","python-312-r1"),"python.exe");
+    string py=Path.Combine(Extract("runtime","python-312-r2"),"python.exe");
     string app=Extract("program","app-"+Assembly.GetExecutingAssembly().ManifestModule.ModuleVersionId.ToString("N"));
     return new[]{py,app};
    }finally{mutex.ReleaseMutex();}
@@ -58,7 +58,7 @@ class Launcher{
    if(String.IsNullOrEmpty(home))home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Video2Context");
    if(smoke)home=Path.Combine(home,"qa-"+Guid.NewGuid().ToString("N"));
    home=Path.GetFullPath(home);Directory.CreateDirectory(home);
-   Log("Launcher 1.1.0 started");
+   Log("Launcher 1.1.1 started");
    if(test){
     using(var p=Spawn(Prepare(),true)){Console.WriteLine(p.StandardOutput.ReadLine());p.WaitForExit();return p.ExitCode;}
    }

@@ -45,7 +45,7 @@ def youtube_id(url):
 
 
 # Only single public videos from these platforms are eligible. No generic extractor,
-# account authentication, cookies, user-supplied headers, or profile/playlist imports.
+# shared accounts, arbitrary headers, or profile/playlist imports.
 def public_video_source(url):
     """Return (platform, tracking-free HTTPS URL, is_short_link), or None."""
     if not isinstance(url,str):
@@ -146,7 +146,7 @@ def _subs(path, opt, tick, warnings):
         if not i % 100:
             tick('subtitles', i, len(blocks))
         lines = block.strip().splitlines()
-        if not lines or lines[0].startswith(('NOTE ', 'STYLE', 'REGION', 'WEBVTT')):
+        if not lines or lines[0]=='NOTE' or lines[0].startswith(('NOTE ', 'NOTE\t', 'STYLE', 'REGION', 'WEBVTT')):
             continue
         idx = 0 if '-->' in lines[0] else 1
         match = CUE.match(lines[idx]) if idx < len(lines) else None
@@ -156,8 +156,10 @@ def _subs(path, opt, tick, warnings):
         a, b = map(_ms, match.groups())
         raw = '\n'.join(lines[idx+1:])
         txt = html.unescape(re.sub(r'</?(?:b|i|u|v|c|ruby|rt|lang|font)(?:[. ][^>]*)?>|<\d[\d:.]+>', '', raw, flags=re.I)).strip()
-        if b <= a or not txt:
+        if b <= a:
             skipped += 1
+            continue
+        if not txt:  # Valid empty WebVTT cue (caption clearing).
             continue
         cues.append(_event('speech', a, b, txt, 'subtitles', f'cue:{i+1}'))
     if skipped:
@@ -225,7 +227,7 @@ def _js_runtimes():
     runtimes = {}
     for name, dirs in roots.items():
         exe = name+'.exe' if os.name=='nt' else name
-        candidates = [p/exe for p in dirs]
+        candidates = [Path(__file__).resolve().parent/'bin'/exe] + [p/exe for p in dirs]
         candidates += [Path(p)/exe for p in os.get_exec_path() if p and Path(p).is_absolute()]
         for path in candidates:
             if path.is_file() and os.access(path,os.X_OK):
@@ -268,7 +270,7 @@ def _public_vtt(vid, folder, opt, tick, config):
                         continue
                     score=(requested!='auto' and lang!=requested, bool(original) and lang!=original,
                            not tag.endswith('-orig') if not original and requested=='auto' else False,
-                           kind!='manual',v['ext']!='vtt')
+                           kind!='manual',v['ext']!='json3')
                     tracks.append((score,tag,kind,v['url'],v['ext']))
         if not tracks:return None
         _,tag,kind,url,ext=min(tracks,key=lambda t:t[0])
@@ -295,12 +297,55 @@ def _public_vtt(vid, folder, opt, tick, config):
         return target,info.get('title') or vid
 
 
+def _tiktok_session(ydl, folder):
+    """Import only TikTok-domain cookies from a user-provided local file in memory."""
+    from http.cookiejar import Cookie
+    import time
+    path = folder.parent.parent / 'tiktok.cookies.txt'
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024**2:
+            raise ValueError()
+        lines=path.read_text(encoding='utf-8-sig').splitlines()
+        if not lines or not any('Netscape HTTP Cookie File' in x for x in lines[:3]):
+            raise ValueError()
+        cookies=[]
+        for line in lines:
+            http_only=line.startswith('#HttpOnly_')
+            if http_only:
+                line=line[len('#HttpOnly_'):]
+            if not line or line.startswith('#'):
+                continue
+            domain,subdomains,route,secure,expiry,name,value=line.split('\t')
+            domain=domain.lower()
+            if not re.fullmatch(r'\.?(?:[a-z0-9-]+\.)*tiktok\.com',domain):
+                continue
+            if (subdomains not in ('TRUE','FALSE') or (subdomains=='TRUE')!=domain.startswith('.')
+                    or not route.startswith('/') or not name or not re.fullmatch(r'[0-9]*',expiry)
+                    or any(ord(c)<32 or ord(c)==127 for c in name+value+route)):
+                raise ValueError()
+            expires=int(expiry or 0) or None
+            if expires is not None and expires<=time.time():
+                continue
+            cookies.append(Cookie(0,name,value,None,False,domain,subdomains=='TRUE',domain.startswith('.'),
+                                  route,True,True,expires,expires is None,None,None,
+                                  {'HttpOnly':None} if http_only else {},False))
+        if not cookies:
+            raise ValueError()
+        for cookie in cookies:
+            ydl.cookiejar.set_cookie(cookie)
+    except Exception:
+        raise RuntimeError('Локальная сессия TikTok отсутствует, истекла или имеет неверный формат. '
+                           'Поместите актуальный файл tiktok.cookies.txt в папку данных программы.') from None
+
+
 def _download(source, folder, opt, tick):
     parsed=public_video_source(source)
     if not parsed:
         raise ValueError('Укажите ссылку на один публичный ролик YouTube, TikTok или Instagram Reels.')
     platform,canonical,short=parsed
     vid=youtube_id(canonical) if platform=='YouTube' else None
+    if opt.get('tiktok_session') and platform!='TikTok':
+        raise ValueError('Локальная сессия предназначена только для TikTok.')
     if opt.get('captions_only') and platform!='YouTube':
         raise ValueError('Режим «Субтитры YouTube» работает только со ссылками YouTube.')
     if vid and opt.get('captions_only'):
@@ -319,6 +364,8 @@ def _download(source, folder, opt, tick):
     except ImportError:
         raise RuntimeError('Для онлайн-видео установите yt-dlp или откройте локальный файл.') from None
     if short:
+        if opt.get('tiktok_session'):
+            raise ValueError('Для авторизованной сессии откройте ссылку в браузере и вставьте полную ссылку TikTok /@…/video/….')
         try:
             canonical=_resolve_tiktok_short(canonical,tick)
         except InterruptedError:
@@ -371,6 +418,8 @@ def _download(source, folder, opt, tick):
     tick('download',0,None)
     try:
         with yt_dlp.YoutubeDL(config) as ydl:
+            if opt.get('tiktok_session'):
+                _tiktok_session(ydl,folder)
             if platform=='YouTube':
                 item=ydl.extract_info(canonical,download=True)
             else:
@@ -388,7 +437,7 @@ def _download(source, folder, opt, tick):
                     if old.name.startswith('source.') and old!=path:
                         old.unlink(missing_ok=True)
                 return path,item.get('title') or item.get('id') or platform
-            files.extend([item.get('filepath'), ydl.prepare_filename(item)])
+            files = [item.get('filepath'), ydl.prepare_filename(item), *files]
             path = next((Path(p) for p in files if p and Path(p).parent.resolve()==folder
                          and Path(p).is_file() and Path(p).stat().st_size), None)
             if not path:
@@ -404,17 +453,18 @@ def _download(source, folder, opt, tick):
         protected=any(reason in msg for reason in ('sign in','private video','members-only','age-restricted','drm','geo-restricted'))
         if platform=='YouTube' and not protected and ('403' in msg or 'requested format' in msg or 'no video formats' in msg):
             reason='YouTube вернул HTTP 403.' if '403' in msg else 'Нет доступной дорожки YouTube.'
-            try:
-                fallback=_public_vtt(vid,folder,opt,tick,config)
-                if fallback:
-                    opt['_youtube_captions']['reason']=reason
-                    return fallback
-            except InterruptedError:
-                raise
-            except Exception:
-                pass
-            advice='Проверьте версию yt-dlp.' if config['js_runtimes'] else 'Не найден Deno или Node.js. Установите Deno 2.3+ и перезапустите приложение.'
-            raise RuntimeError(f'{reason} Не удалось получить публичные субтитры. {advice} Можно открыть локальное видео или SRT/VTT.') from None
+            advice='JavaScript-рантайм найден.' if config['js_runtimes'] else 'Не найден поддерживаемый Node.js или Deno.'
+            raise RuntimeError(f'{reason} Медиа не получено; субтитры не заменяют видео. {advice} '
+                               'Если платформа отклоняет загрузку, выберите разрешённый локальный видеофайл.') from None
+        if platform=='TikTok' and opt.get('tiktok_session'):
+            if str(exc).startswith('Локальная сессия TikTok отсутствует'):
+                raise RuntimeError(str(exc)) from None
+            raise RuntimeError('TikTok не предоставил медиадорожки авторизованной сессии. '
+                               'Проверьте вход и доступность ролика в браузере; обновите локальный файл сессии '
+                               'или выберите разрешённый локальный видеофайл.') from None
+        if platform=='TikTok' and (protected or '403' in msg or 'login' in msg or 'log in' in msg or 'unavailable' in msg):
+            raise RuntimeError('TikTok отклонил загрузку. Для доступного вам публичного видео можно '
+                               'включить локальную сессию TikTok; если доступ всё равно закрыт, выберите локальный файл.') from None
         if protected or 'unavailable' in msg:
             hint = 'Доступ без авторизации невозможен. Откройте локальный файл.'
         elif 'getaddrinfo' in msg or 'resolve' in msg or 'timed out' in msg:
@@ -776,11 +826,13 @@ def analyze(source: str, folder: Path, options: dict, progress, cancelled) -> di
         media_path = ''
     else:
         duration,origin,audio,video = _probe(path)
+        if '://' in source and opt.get('mode','balanced')!='speech' and video is None:
+            raise RuntimeError('Медиа получено без видеодорожки. Полный анализ невозможен.')
         lo, hi = _bounds(opt,duration)
         mode = opt.get('mode','balanced')
         if audio is None:
             warnings.append('Нет аудиодорожки.')
-            if mode=='speech':
+            if mode=='speech' or '://' in source:
                 partial = True
         else:
             speech, sounds = cached.get('speech',[]), []

@@ -111,6 +111,8 @@ function sourceChanged(){
  const source=$('src').value.trim(),platform=onlineSource(source);
  const sub=!platform&&/\.(srt|vtt|txt)$/i.test(source);
  $('capsrow').hidden=platform!=='YouTube';
+ $('tikrow').hidden=$('tikHelp').hidden=platform!=='TikTok';
+ if(platform!=='TikTok')$('tikSession').checked=false;
  const only=!$('capsrow').hidden&&$('capsOnly').checked;
  $('dlrow').hidden=!source||sub||only;
  $('modeTitle').hidden=$('modes').hidden=sub||only;
@@ -128,6 +130,10 @@ $('create').onsubmit=async e=>{
  const ck=await api('check');
  if(!ck.av&&!/\.wav$/i.test(source))return note('Нужны компоненты для видео','Запустите Install.cmd из папки приложения. Субтитры SRT и VTT уже можно обрабатывать.');
  options.allow_download=$('dl').checked;
+ if(onlineSource(source)==='TikTok'&&$('tikSession').checked){
+  if(!ck.tiktok_session_file)return note('Нет локальной сессии TikTok','Поместите tiktok.cookies.txt в '+ck.home+' и повторите. Храните файл только у себя.');
+  options.tiktok_session=true;
+ }
  }
  $('run').disabled=true;
  try{
@@ -155,7 +161,7 @@ async function status(j){
  node(box,'button','Отменить',()=>api('cancel',{id:j.id}))
  }else{
   if(denied||online&&j.state==='failed'){
-   node(box,'p',(denied?'Ошибка 403. ':'')+(online?'Проверьте, доступен ли ролик публично без входа в аккаунт. Если платформа не позволяет получить видео, используйте локальный файл, который вы вправе обработать. ':'')+'Можно также выбрать субтитры SRT, VTT, TXT или вставить расшифровку с таймкодами.');
+   node(box,'p',(denied?'Ошибка 403. ':'')+(online?'Проверьте доступность ролика в браузере. Для TikTok можно включить локальную сессию; если платформа не предоставляет медиадорожки, используйте локальный файл, который вы вправе обработать. ':'')+'Можно также выбрать субтитры SRT, VTT, TXT или вставить расшифровку с таймкодами.');
    if(j.error){const more=node(box,'details','');node(more,'summary','Технические подробности');node(more,'p',j.error)}
   }else if(j.error)node(box,'p',j.error);
   const controls=node(box,'div','');controls.className='jobActions';

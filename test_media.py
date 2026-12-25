@@ -12,16 +12,32 @@ class TestMedia(unittest.TestCase):
                         ('json3',b'{"events":[{"tStartMs":0,"dDurationMs":2000,"segs":[{"utf8":"hello"}]}]}')]:
             info={'id':vid,'availability':'public','automatic_captions':{'en-orig':[dict(ext=ext,url='https://www.youtube.com/api/timedtext?v='+vid)]}}
             error=RuntimeError('HTTP Error 403: Forbidden')
-            with patch.object(yt_dlp.YoutubeDL,'extract_info',side_effect=[error,info]), patch.object(yt_dlp.YoutubeDL,'urlopen',return_value=io.BytesIO(raw)):
-                result=self.run_file('https://youtu.be/'+vid)
-                self.assertTrue(result['partial'])
+            with patch.object(yt_dlp.YoutubeDL,'extract_info',side_effect=error), patch.object(media,'_public_vtt') as fallback:
+                with self.assertRaisesRegex(RuntimeError,'HTTP 403'):self.run_file('https://youtu.be/'+vid)
+                fallback.assert_not_called()
+            with patch.object(yt_dlp.YoutubeDL,'extract_info',return_value=info), patch.object(yt_dlp.YoutubeDL,'urlopen',return_value=io.BytesIO(raw)):
+                result=self.run_file('https://youtu.be/'+vid,captions_only=True)
+                self.assertFalse(result['partial'])
                 self.assertEqual(result['events'][0]['text'],'hello')
                 self.assertEqual(result['events'][0]['source'],'youtube-auto')
                 self.assertFalse(result['video_path'])
             info['availability']='private'
-            with patch.object(yt_dlp.YoutubeDL,'extract_info',side_effect=[error,info]), patch.object(yt_dlp.YoutubeDL,'urlopen') as fetch:
-                with self.assertRaisesRegex(RuntimeError,'HTTP 403'):self.run_file('https://youtu.be/'+vid)
+            with patch.object(yt_dlp.YoutubeDL,'extract_info',return_value=info), patch.object(yt_dlp.YoutubeDL,'urlopen') as fetch:
+                with self.assertRaisesRegex(RuntimeError,'не вернул публичные'):self.run_file('https://youtu.be/'+vid,captions_only=True)
                 fetch.assert_not_called()
+
+    def test_empty_webvtt_cue_is_valid(self):
+        path=self.folder/'empty.vtt'
+        path.write_text('WEBVTT\n\n00:00.000 --> 00:01.000\nhello\n\n00:01.000 --> 00:02.000\n<c> </c>\n\nNOTE\nmetadata',encoding='utf8')
+        result=self.run_file(path)
+        self.assertEqual(len(result['events']),1)
+        self.assertFalse(any('повреждённых' in w for w in result['warnings']))
+
+    def test_full_online_analysis_requires_video_stream(self):
+        path=self.folder/'audio.wav'
+        with patch.object(media,'_download',return_value=(path,'audio')),patch.object(media,'_probe',return_value=(1000,0,0,None)):
+            path.touch()
+            with self.assertRaisesRegex(RuntimeError,'без видеодорожки'):self.run_file('https://youtu.be/0123456789A',mode='balanced')
 
     def test_missing_model(self):
         try:

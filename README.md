@@ -4,7 +4,7 @@
 
 **[Download the latest verified Windows x64 release](https://github.com/m1kay0/video2context/releases/latest)** · [Patch notes](CHANGELOG.md) · [Run from source](#run-from-source)
 
-Source version: **1.1.0**. The download page lists the most recently published binary and SHA-256 checksum.
+Source version: **1.1.1**. The download page lists the most recently published binary and SHA-256 checksum.
 
 ![Video2Context desktop workspace with source controls and document preview](docs/images/video2context.png)
 
@@ -59,7 +59,7 @@ Use a clean Python 3.12 x64 installation on PATH, .NET Framework 4.x with its C#
 ```powershell
 .\Build.cmd
 .\.venv-build\Scripts\python.exe -m unittest -v
-Start-Process .\outputs\Video2Context-1.1.0.exe -ArgumentList '--selftest' -Wait -PassThru
+Start-Process .\outputs\Video2Context-1.1.1.exe -ArgumentList '--selftest' -Wait -PassThru
 ```
 
 ## Roadmap
@@ -72,3 +72,9 @@ Start-Process .\outputs\Video2Context-1.1.0.exe -ArgumentList '--selftest' -Wait
 ## Feedback
 
 [Report a bug](https://github.com/m1kay0/video2context/issues/new) with your Windows version, app version, input format, expected result and the exact error. Remove personal paths, private URLs and transcripts. Track changes in the [changelog](CHANGELOG.md).
+
+### Online media access (1.1.1)
+
+Full analysis requires real media streams. HTTP 403 or missing formats now fail the job instead of silently substituting captions. Captions remain a separate opt-in mode. The official Windows release includes a Node.js 24 runtime and updated yt-dlp. Source installations need a supported local JavaScript runtime.
+
+For TikTok, sign in with your own account in your browser. If you have an authorized, site-specific Netscape-format cookie file, place it in `%LOCALAPPDATA%\Video2Context\tiktok.cookies.txt` (or your configured V2C_HOME), and enable **Сессия TikTok** for a full video URL. This file is sensitive: keep it local, do not share or commit it, and delete it when no longer needed. Only TikTok-domain cookies are loaded into memory, never saved to job outputs. This does not bypass platform restrictions or guarantee access. If the platform denies media, select a local video you are authorized to process.

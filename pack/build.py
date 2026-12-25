@@ -11,7 +11,12 @@ with zipfile.ZipFile('work/program.zip','w',zipfile.ZIP_DEFLATED) as z:
  for name in ['app.py','engine.py','media.py','yttext.py','exporter.py','study.py','cli.py','ui/app.js','ui/style.css','ui/index.html','tests/synthetic_13min.srt','pack/packages.txt']:
   z.write(name)
  z.write('work/Ocr.exe','Ocr.exe')
+ # Official Node distribution, prepared and checksum-verified by CI.
+ node=Path('work/node/node.exe')
+ if node.is_file():
+  z.write(node,'bin/node.exe')
+  z.write(node.parent/'LICENSE','bin/NODE-LICENSE.txt')
  z.write('tests/number.mp4','tests/number.mp4')
 fx=Path(r'C:\Windows\Microsoft.NET\Framework64\v4.0.30319')
-subprocess.run([str(fx/'csc.exe'),'/nologo','/target:winexe','/platform:x64','/optimize+','/win32icon:work\\icon.ico','/out:outputs\\Video2Context-1.1.0.exe','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll','/resource:work\\runtime.zip,runtime','/resource:work\\program.zip,program','/codepage:65001','/r:System.Web.Extensions.dll',r'pack\Launcher.cs',r'pack\Studio.cs'],check=True)
+subprocess.run([str(fx/'csc.exe'),'/nologo','/target:winexe','/platform:x64','/optimize+','/win32icon:work\\icon.ico','/out:outputs\\Video2Context-1.1.1.exe','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll','/resource:work\\runtime.zip,runtime','/resource:work\\program.zip,program','/codepage:65001','/r:System.Web.Extensions.dll',r'pack\Launcher.cs',r'pack\Studio.cs'],check=True)
 

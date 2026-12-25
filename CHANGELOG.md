@@ -4,6 +4,14 @@ Each tagged release has a dated entry here and matching patch notes on GitHub Re
 
 ## Unreleased
 
+## 1.1.1 — 2026-12-26
+
+- Update yt-dlp to 2026.12.12 and include Node.js 24 with the official Windows build for supported YouTube JavaScript processing.
+- Fail explicitly when YouTube refuses media access; never silently substitute subtitles for full analysis.
+- Validate that full online analysis receives a video stream; accept empty WebVTT cues without reporting them as damaged.
+- Add opt-in, local TikTok-only session support for full public video links. Credentials are not stored in job metadata or exports; platform access restrictions still apply.
+- Refresh the embedded Python runtime on upgrade.
+
 ## 1.1.0 — 2026-12-26
 
 Learning workflow update: process more public video links and get useful, timestamped learning materials without additional cloud tokens.

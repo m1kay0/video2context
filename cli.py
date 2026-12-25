@@ -29,6 +29,7 @@ def main(argv=None):
     run.add_argument("--vision", action="store_true")
     run.add_argument("--vision-model", default="gemma3:4b")
     run.add_argument("--allow-download", action="store_true")
+    run.add_argument("--tiktok-session", action="store_true")
     run.add_argument("--request-id")
     retry = commands.add_parser("retry")
     save = commands.add_parser("export")

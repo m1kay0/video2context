@@ -148,3 +148,26 @@ class SocialDownloadTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'TikTok'):
                 media._download(TIKTOK,self.folder,{},lambda *a:None)
             fallback.assert_not_called()
+
+
+class TestLocalTikTokSession(unittest.TestCase):
+    def test_session_scoped_to_tiktok_and_in_memory(self):
+        import tempfile
+        from http.cookiejar import CookieJar
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as root:
+            home=Path(root); folder=home/'jobs'/'job';folder.mkdir(parents=True)
+            file=home/'tiktok.cookies.txt'
+            data='# Netscape HTTP Cookie File\n.tiktok.com\tTRUE\t/\tTRUE\t0\tsessionid\tdummy-session\n.example.com\tTRUE\t/\tTRUE\t0\tsecret\tdummy-other\n.tiktok.com.example.com\tTRUE\t/\tTRUE\t0\tsecret\tdummy-spoof\n'
+            file.write_text(data,encoding='utf8')
+            ydl=SimpleNamespace(cookiejar=CookieJar())
+            media._tiktok_session(ydl,folder)
+            self.assertEqual([(c.domain,c.name,c.secure) for c in ydl.cookiejar],[('.tiktok.com','sessionid',True)])
+            self.assertEqual(file.read_text(),data)
+            file.unlink()
+            with self.assertRaisesRegex(RuntimeError,'сессия TikTok отсутствует'):
+                media._tiktok_session(ydl,folder)
+
+    def test_session_rejected_for_youtube(self):
+        with self.assertRaisesRegex(ValueError,'только для TikTok'):
+            media._download('https://youtu.be/0123456789A',Path('.'),{'tiktok_session':True},lambda *a:None)
