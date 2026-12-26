@@ -497,7 +497,7 @@ class Engine:
                     progress("Проверка файла", stream.tell(), size)
             base = [source, h.hexdigest(), info, opts["start_ms"], opts["end_ms"], opts["device"]]
             keys = {
-                "speech": digest([base, "speech", opts["language"], opts["model"]]),
+                "speech": digest([base, "speech", opts["language"], opts["model"], opts["mode"] == "detail"]),
                 "screen": digest([base, "screen", opts["ocr_lang"], opts["mode"],
                                   opts["vision"], opts.get("vision_model")]),
                 "all": digest([base, "all", opts]),
@@ -563,7 +563,7 @@ class Engine:
         if hit:
             metrics["original_counts"] = {}
             for key in ("frames_decoded", "frames_checked", "frames_saved", "ocr_calls",
-                        "vision_calls", "asr_calls"):
+                        "vision_calls", "asr_calls", "ocr_errors", "ocr_empty", "asr_vad_removed_ms", "asr_empty_segments"):
                 if key in metrics:
                     metrics["original_counts"][key] = metrics[key]
                     metrics[key] = 0

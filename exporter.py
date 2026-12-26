@@ -11,6 +11,7 @@ import study
 LABELS = {"speech": "Речь", "screen_text": "Экран", "visual_change": "Изменение",
           "sound": "Звук", "gap": "Пропуск"}
 ESTIMATE = "Приблизительно, байты UTF-8 / 3 с округлением вверх"
+MAX_TEMPORAL_REFS = 4
 
 
 def _count(text):
@@ -73,6 +74,47 @@ def _events(raw):
     return events
 
 
+def _temporal_links(events):
+    """Add bounded speech↔screen links based only on overlapping event timestamps.
+
+    The screen state can be inferred between sampled frames; the overlap is not
+    a claim that the utterance describes the screen or that the image was
+    continuously inspected. Keep these links separate from source evidence.
+    """
+    kinds = ("speech", "screen_text")
+    active = {kind: [] for kind in kinds}
+    links = {e["id"]: [] for e in events}
+
+    def add(a, b, start, end):
+        # Retain the longest overlaps, then deterministic chronological ties.
+        entries = links[a["id"]]
+        entries.append((-(end - start), start, b["id"], end))
+        entries.sort()
+        del entries[MAX_TEMPORAL_REFS:]
+
+    for e in events:
+        # Never trust imported/generated links; regenerate from this snapshot.
+        e.pop("temporal_refs", None)
+        kind = e["kind"]
+        if kind not in kinds or not e["text"].strip():
+            continue
+        other = kinds[1] if kind == kinds[0] else kinds[0]
+        start = e["start_ms"]
+        active[other] = [a for a in active[other] if a["end_ms"] > start]
+        for a in active[other]:
+            end = min(e["end_ms"], a["end_ms"])
+            add(e, a, start, end)
+            add(a, e, start, end)
+        active[kind].append(e)
+    for e in events:
+        if links[e["id"]]:
+            e["temporal_refs"] = [
+                {"ref": "event:" + other_id, "relation": "timestamp_overlap",
+                 "start_ms": start, "end_ms": end}
+                for _, start, other_id, end in links[e["id"]]
+            ]
+
+
 def _compact(events):
     blocks, links, last = [], {}, None
     for e in events:
@@ -105,6 +147,9 @@ def _block(e, detailed=False, fragment=None, continuation=False):
             title += f" · оценка {e['confidence']}"
         if e["evidence_refs"]:
             title += " · " + ", ".join(e["evidence_refs"])
+        if e.get("temporal_refs"):
+            title += " · Совпадение по времени, не смысловая связь: " + ", ".join(
+                ref["ref"] for ref in e["temporal_refs"])
     if e["warnings"]:
         title += " · Проверить — " + ", ".join(map(str, e["warnings"]))
     return _literal(title) + "\n" + _literal(e["text"] if fragment is None else fragment) + "\n\n"
@@ -121,17 +166,30 @@ def _srt(events):
     return "".join(lines)
 
 
-def _coverage(events, start, end):
-    """Measure timestamp evidence only. Silence is not a processing failure."""
+def _union_ms(events, start, end):
+    """Union of sorted event intervals clipped to the selected time range."""
     cursor, total = start, 0
     for event in events:
-        if event["kind"] == "gap":
-            continue
         until = min(end, event["end_ms"])
         total += max(0, until - max(cursor, event["start_ms"]))
         cursor = max(cursor, until)
-    return {"interval_ms": max(0, end - start), "event_union_ms": total,
-            "gap_count": sum(e["kind"] == "gap" for e in events)}
+    return total
+
+
+def _coverage(events, start, end):
+    """Event intervals are not measured audio/video analysis; gaps remain explicit."""
+    by_kind = {kind: [] for kind in LABELS}
+    for event in events:
+        by_kind[event["kind"]].append(event)
+    return {"interval_ms": max(0, end - start),
+            "event_union_ms": _union_ms((e for e in events if e["kind"] != "gap"), start, end),
+            "gap_count": len(by_kind["gap"]),
+            "event_union_by_kind_ms": {kind: _union_ms(group, start, end)
+                                       for kind, group in by_kind.items()},
+            "basis": "event_intervals_only",
+            # Without actual examined intervals, silence/static frames are not
+            # failures and timestamp unions cannot measure analysis completeness.
+            "analysis_coverage_ms": None}
 
 
 def _fragments(e, header, budget):
@@ -202,11 +260,17 @@ def _parts(blocks, header, budget, files):
     return parts
 
 
-def render(result: dict, budget: int = 0) -> dict[str, str]:
-    """Build every preview and saved document from the same immutable snapshot."""
+def render(result: dict, budget: int = 0, *, tokenizer=None) -> dict[str, str]:
+    """Build exports from an immutable snapshot.
+
+    An optional, already initialized tokenizer exposes name and encode(text).
+    Its counts are diagnostic; the existing bytes/3 budget and splitting
+    contract remain unchanged. No tokenizer download or dependency is required.
+    """
     if type(budget) is not int or budget < 0:
         raise ValueError("Укажите целое число токенов от нуля.")
     events = _events(result["events"])
+    _temporal_links(events)
     compact, mapping = _compact(events)
     opts = result.get("options") or {}
     source = _source(result.get("source") or result.get("video_path", ""))
@@ -244,11 +308,27 @@ def render(result: dict, budget: int = 0) -> dict[str, str]:
         "versions": result.get("versions", {}), "metrics": result.get("metrics", {}),
         "errors": result.get("errors", []), "counts": Counter(e["kind"] for e in events),
         "coverage": _coverage(events, start, end),
+        "temporal_ref_count": sum(len(e.get("temporal_refs", ())) for e in events),
         "gaps": [e for e in events if e["kind"] == "gap"],
         "compact_block_by_event": mapping, "budget": budget, "parts": parts,
         "tokenizer": ESTIMATE, "approximate": True, "full_tokens": full_n,
         "compact_tokens": compact_n, "savings_percent": round(100 * (1 - compact_n / full_n), 2)
     }
+    if tokenizer is not None:
+        def exact(text):
+            # encode_ordinary, when available (e.g. tiktoken), treats special
+            # token strings in untrusted source data as ordinary text.
+            encode = getattr(tokenizer, "encode_ordinary", None) or tokenizer.encode
+            return len(encode(text))
+
+        exact_full, exact_compact = exact(files["full.md"]), exact(files["compact.md"])
+        report["exact_token_counts"] = {
+            "tokenizer": str(getattr(tokenizer, "name", type(tokenizer).__name__)),
+            "budget_enforced": False, "full_tokens": exact_full,
+            "compact_tokens": exact_compact,
+            "parts": [{"file": p["file"], "tokens": exact(files[p["file"]])} for p in parts],
+            "savings_percent": round(100 * (1 - exact_compact / exact_full), 2) if exact_full else None
+        }
     files["report.json"] = json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2, default=str) + "\n"
     return files
 

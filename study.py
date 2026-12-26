@@ -5,7 +5,7 @@ No network, external model, execution or verification of the video's claims.
 from collections import Counter
 from ipaddress import ip_address
 import json
-from math import ceil, log1p, sqrt
+from math import ceil, log, sqrt
 import re
 from urllib.parse import urlsplit, urlunsplit
 
@@ -25,8 +25,22 @@ _CUE = re.compile(r"\b(?:important|recommend|because|therefore|result|warning|av
                   r"важн\w*|рекоменд\w*|использ\w*|результат\w*|предупрежд\w*|"
                   r"сохран\w*|единиц\w*|выбер\w*|ошиб\w*|важлив\w*|використ\w*|"
                   r"результат\w*)\b", re.I)
-# Only explicit URLs and bare GitHub paths; no owner/repo guessing from ordinary text.
-_URL = re.compile(r"(?<![\w./@:-])(?:https?://|(?:www\.)?github\.com/)[^\s<>\"'`\\\[\]{}]+", re.I)
+# Require a hostname in an explicit URL, a www. address, or a public-looking
+# bare domain with a path. Avoid matching email suffixes, file names and owner/repo guesses.
+_DOMAIN_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_BARE_TLD = r"(?:com|org|net|edu|gov|mil|io|dev|app|ai|co|me|info|biz|tech|cloud|online|site|[a-z]{2})"
+_BARE_HOST = rf"(?:{_DOMAIN_LABEL}\.)+{_BARE_TLD}"
+_URL_BODY = r"[^\s<>\"'`\\\[\]{}]"
+_URL_TAIL = _URL_BODY + "+"
+_BARE_URL = rf"(?:www\.{_BARE_HOST}(?![\w:@-]|\.[\w-])(?:[/?#]{_URL_BODY}*)?|{_BARE_HOST}/{_URL_BODY}*)"
+_URL = re.compile(rf"(?<![\w./@:-])(?:https?://{_URL_TAIL}|{_BARE_URL})", re.I)
+# Context can contain URLs that extraction rejected (unknown schemes, credentials,
+# bare hosts with unusual ports, or query-only addresses). Redact these as well.
+_CONTEXT_HOST = rf"(?:{_DOMAIN_LABEL}\.)+[a-z]{{2,63}}"
+_CONTEXT_BARE = (rf"(?:[^\s<>\"'`\\\[\]{{}}/@]+@)?{_CONTEXT_HOST}"
+                 rf"(?::\d+)?[/?#]{_URL_BODY}*")
+_CONTEXT_URL = re.compile(rf"(?<![\w./@:-])(?:[a-z][a-z0-9+.-]*://{_URL_TAIL}"
+                          rf"|{_CONTEXT_BARE}|{_BARE_URL})", re.I)
 _HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", re.I)
 _OWNER = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?", re.I)
 _REPO = re.compile(r"[a-z0-9_.-]{1,100}", re.I)
@@ -100,63 +114,127 @@ def _evidence(event):
             "start_ms": event["start_ms"], "end_ms": event["end_ms"]}
 
 
+def _chunks(text):
+    """Split long OCR and speech losslessly into bounded, literal text excerpts."""
+    if len(text) <= MAX_HIGHLIGHT_CHARS:
+        return [text]
+    chunks = []
+    for paragraph in re.split(r"\n+|(?<=[.!?…])\s+", text):
+        paragraph = paragraph.strip()
+        while len(paragraph) > MAX_HIGHLIGHT_CHARS:
+            # Keep rows and sentences together where possible, splitting very long
+            # lines at the last available whitespace (or at the character limit).
+            end = MAX_HIGHLIGHT_CHARS
+            space = max(paragraph.rfind(" ", 0, end + 1), paragraph.rfind("\t", 0, end + 1))
+            if space >= end // 2:
+                end = space
+            chunks.append(paragraph[:end])
+            paragraph = paragraph[end:].lstrip()
+        if paragraph:
+            chunks.append(paragraph)
+    return chunks
+
+
 def _candidates(events):
-    # Exact repeated text is omitted from the short notes; differing numbers and negation are not merged.
-    candidates, seen = [], set()
+    candidates = []
     for event in events:
         if event["kind"] not in ("speech", "screen_text"):
             continue
-        text = event["text"].strip()
-        if not text:
-            continue
-        chunks = [text]
-        if len(text) > MAX_HIGHLIGHT_CHARS and event["kind"] == "speech":
-            chunks = re.split(r"(?<=[.!?…])\s+|\n+", text)
-        for chunk in chunks:
-            chunk = chunk.strip()
-            key = " ".join(chunk.casefold().split())
+        for chunk in _chunks(event["text"].strip()):
             words = _words(chunk)
-            if key in seen or len(chunk) > MAX_HIGHLIGHT_CHARS or not words:
-                continue
-            seen.add(key)
-            candidates.append((event, chunk, words))
+            if words:
+                # Preserve all occurrences here: repeated evidence contributes to
+                # the document frequency and remains intact in the source exports.
+                candidates.append((event, chunk, words))
     return candidates
 
 
+def _note_key(text):
+    return " ".join(text.casefold().split())
+
+
+def _template_key(text):
+    # Differences in numeric values aren't lost in raw events. Group variants only
+    # for the diversity cap applied to the short notes, keeping negation and words.
+    return re.sub(r"\d+(?:[.,]\d+)*", "<number>", _note_key(text))
+
+
 def _highlights(events):
-    """Score lexical salience within chronological bands; select literal excerpts."""
+    """Score by IDF and select chronological, diverse literal excerpts."""
     candidates = _candidates(events)
     if not candidates:
         return []
     df = Counter(word for _, _, words in candidates for word in set(words))
+    total = len(candidates)
 
     def score(candidate):
         _, excerpt, words = candidate
         unique = set(words)
-        salience = sum(log1p(df[word]) for word in unique) / len(unique)
+        salience = sum(log((total + 1) / (df[word] + 1)) + 1 for word in sorted(unique)) / len(unique)
         length = min(len(unique), 12) / 12
         return (salience + length + bool(_CUE.search(excerpt)) * .8
                 + bool(re.search(r"\d", excerpt)) * .45 + bool(_URL.search(excerpt)) * .6)
 
-    count = min(MAX_HIGHLIGHTS, max(1, ceil(sqrt(len(candidates)))))
-    if len(candidates) <= 4:
-        return [(event, text) for event, text, _ in candidates]
-    # Partition by elapsed time, selecting at most one excerpt per populated band.
-    start = candidates[0][0]["start_ms"]
+    unique_count = len({_note_key(text) for _, text, _ in candidates})
+    count = min(MAX_HIGHLIGHTS, max(1, ceil(sqrt(unique_count))))
+    if unique_count <= 4:
+        count = unique_count
+    start = min(event["start_ms"] for event, _, _ in candidates)
     end = max(event["end_ms"] for event, _, _ in candidates)
     bands = {}
-    for candidate in candidates:
+    scores = [score(candidate) for candidate in candidates]
+    for i, candidate in enumerate(candidates):
         band = min(count - 1, (candidate[0]["start_ms"] - start) * count // max(1, end - start))
-        if band not in bands or score(candidate) > score(bands[band]):
-            bands[band] = candidate
-    return [(bands[band][0], bands[band][1]) for band in sorted(bands)]
+        bands.setdefault(band, []).append(i)
+    for indices in bands.values():
+        indices.sort(key=lambda i: (-scores[i], i))
+
+    # Spread early choices over the source (first, last, then the largest remaining
+    # gaps). This keeps coverage even when there are fewer templates than excerpts.
+    priority, remaining = [], set(bands)
+    while remaining:
+        band = (min(remaining) if not priority else max(
+            remaining, key=lambda b: (min(abs(b - p) for p in priority), -b)))
+        priority.append(band)
+        remaining.remove(band)
+
+    selected, occupied, seen, templates = [], set(), set(), Counter()
+
+    def choose(i, cap):
+        key = _note_key(candidates[i][1])
+        template = _template_key(candidates[i][1])
+        if key in seen or templates[template] >= cap or len(selected) >= count:
+            return False
+        selected.append(i)
+        seen.add(key)
+        templates[template] += 1
+        return True
+
+    # Give every available template one chance before admitting a second variant.
+    # A fallback allows multiple useful rows from a single long OCR event.
+    ranked = sorted(range(total), key=lambda i: (-scores[i], i))
+    for cap in (1, 2):
+        for band in priority:
+            if band not in occupied and len(selected) < count:
+                for i in bands[band]:
+                    if choose(i, cap):
+                        occupied.add(band)
+                        break
+        for i in ranked:
+            if len(selected) >= count:
+                break
+            choose(i, cap)
+    selected.sort(key=lambda i: (candidates[i][0]["start_ms"], i))
+    return [(candidates[i][0], candidates[i][1]) for i in selected]
 
 
-def _clean_url(raw):
+def _link_details(raw):
     raw = raw.rstrip(".,;!?…»”’")
     while raw.endswith(")") and raw.count(")") > raw.count("("):
         raw = raw[:-1].rstrip(".,;!?…»”’")
     if not raw.lower().startswith(("https://", "http://")):
+        if "://" in raw:
+            return None
         raw = "https://" + raw
     try:
         parsed = urlsplit(raw)
@@ -185,9 +263,25 @@ def _clean_url(raw):
                 repo = repo[:-4]
             if (_OWNER.fullmatch(owner) and owner.casefold() not in _GITHUB_RESERVED and
                     _REPO.fullmatch(repo) and repo not in (".", "..")):
-                return "github_repository", f"https://github.com/{owner.casefold()}/{repo.casefold()}"
+                root = f"https://github.com/{owner.casefold()}/{repo.casefold()}"
+                suffix = "/".join(parts[2:])
+                return "github_repository", root, root + ("/" + suffix if suffix else "")
     # Remove query strings/fragments: signed parameters and private tokens must not enter the index.
-    return "website", urlunsplit((parsed.scheme, host, path or "/", "", ""))
+    url = urlunsplit((parsed.scheme, host, path or "/", "", ""))
+    return "website", url, url
+
+
+def _clean_url(raw):
+    details = _link_details(raw)
+    return details[:2] if details else None
+
+
+def _safe_context(text):
+    """Strip URL queries, fragments and rejected URLs before exporting excerpts."""
+    def replace(match):
+        details = _link_details(match.group(0))
+        return details[2] if details else "[ссылка скрыта]"
+    return _CONTEXT_URL.sub(replace, text)
 
 
 def _topic_matches(text):
@@ -230,24 +324,30 @@ def _resources(events):
     for event in events:
         if event["kind"] not in ("speech", "screen_text"):
             continue
-        event_urls = set()
         matches = list(_URL.finditer(event["text"]))
         for match in matches:
-            detected = _clean_url(match.group(0))
-            if not detected or detected in event_urls:
+            details = _link_details(match.group(0))
+            if not details:
                 continue
-            event_urls.add(detected)
-            kind, url = detected
-            entry = found.setdefault(detected, {"kind": kind, "url": url, "verified": False, "mentions": []})
-            entry["mentions"].append(_evidence(event))
+            kind, url, mention_url = details
+            detected = kind, url
+            entry = found.setdefault(detected, {"kind": kind, "url": url, "verified": False,
+                                                "mentions": [], "deep_links": []})
+            if mention_url != url and mention_url not in entry["deep_links"]:
+                entry["deep_links"].append(mention_url)
+            # Sanitize the surrounding text before cutting the window; otherwise
+            # a partial signed URL in a long event could survive redaction.
+            before = _safe_context(event["text"][:match.start()])[-150:]
+            after = _safe_context(event["text"][match.end():])[:150]
+            context = " ".join((before + " " + mention_url + " " + after).split())
+            # Multiple occurrences, even within a single event, remain separately
+            # attributable to their place in the source event.
+            entry["mentions"].append({**_evidence(event), "url": mention_url,
+                                      "text_offset": match.start(), "context": context})
             # Do not attribute shared context to multiple links in one event.
             if len(matches) == 1:
-                # Only a small window next to the explicit link; the URL itself (including
-                # any query string) is excluded and never enters exported rule evidence.
-                near = (event["text"][max(0, match.start() - 150):match.start()] + " " +
-                        event["text"][match.end():match.end() + 150])
                 signals = contexts.setdefault(detected, {})
-                for key, rule in _topic_matches(near):
+                for key, rule in _topic_matches(before + " " + after):
                     signals.setdefault((key, rule), {"category": key, "rule": rule,
                                                      "source": "single_link_context", "event_id": event["id"]})
     for detected, resource in found.items():
@@ -285,7 +385,7 @@ def render(events, source, title, warnings=(), state=None):
 
     index = ["# Найденные ресурсы\n\nЯвные ссылки из речи и текста на экране. "
              "Существование и содержимое не проверялись. Параметры запроса и фрагменты URL удалены; "
-             "ссылки GitHub по возможности сведены к адресу репозитория. "
+             "ссылки GitHub по возможности сведены к адресу репозитория, внутренние пути сохранены отдельно. "
              "Категории — неподтверждённая эвристика по ключевым словам в адресе и ближайшем контексте "
              "единственной ссылки; при неоднозначности сохраняются варианты, а не угадывается назначение. "
              "Проверьте ссылку и исходный фрагмент перед переходом.\n\n", origin]
@@ -301,6 +401,8 @@ def render(events, source, title, warnings=(), state=None):
                 index.append(f"### {topic_label}\n\n")
             for resource in subset:
                 index.append(_literal(resource["url"]) + "\n\n")
+                if resource["deep_links"]:
+                    index.append(_literal("Внутренние ссылки: " + "; ".join(resource["deep_links"])) + "\n")
                 signals = resource["classification"]["signals"]
                 if signals:
                     hints = [f"{_TOPIC_LABELS[signal['category']]} — {signal['rule']} "
@@ -310,6 +412,7 @@ def render(events, source, title, warnings=(), state=None):
                 for mention in resource["mentions"]:
                     label = "Речь" if mention["kind"] == "speech" else "Экран (OCR)"
                     index.append(_literal(f"{_span(mention)} · {label} · [{mention['event_id']}] · {mention['source']}") + "\n")
+                    index.append(_literal("Контекст: " + mention["context"]) + "\n")
                 index.append("\n")
 
     speech = [event for event in events if event["kind"] == "speech" and event["text"].strip()]

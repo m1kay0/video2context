@@ -163,5 +163,66 @@ class TestMedia(unittest.TestCase):
         self.assertEqual(r['metrics']['frames_saved'],3)
         self.assertTrue((self.folder/'frames'/'1200.jpg').is_file())
 
+    def test_ocr_recovers_after_frame_failure(self):
+        import numpy as np
+        from PIL import Image
+        class Frame:
+            def __init__(self,n): self.n=n
+            def reformat(self,**kwargs): return self
+            def to_ndarray(self): return np.full((216,384),self.n,dtype=np.uint8)
+            def to_image(self): return Image.fromarray(self.to_ndarray())
+        from unittest.mock import Mock
+        reader=Mock(side_effect=[RuntimeError('frame error'),('Recovered',[]),('Next',[])])
+        samples=[(0,Frame(255)),(700,Frame(255)),(1400,Frame(0))]
+        s=self.folder/'recover.mp4';s.touch()
+        with patch.object(media,'_probe',return_value=(2000,0,None,0)), patch.object(media,'_decoded',return_value=samples), patch.object(media,'_tesseract',return_value=(reader,'eng')):
+            r=self.run_file(s,ocr_lang='en')
+        self.assertTrue(r['partial'])
+        self.assertEqual(r['metrics']['ocr_errors'],1)
+        self.assertEqual(r['metrics']['ocr_calls'],3)
+        self.assertEqual([x['text'] for x in r['events'] if x['kind']=='screen_text'],['Recovered','Next'])
+
+    def test_tesseract_scale_remaps_boxes(self):
+        from PIL import Image
+        import io
+        from types import SimpleNamespace
+        def fake(args,**kwargs):
+            if '--list-langs' in args:
+                return SimpleNamespace(stdout=b'eng\n')
+            image = Image.open(io.BytesIO(kwargs['input']))
+            self.assertEqual(image.size,(400,200))
+            self.assertIn('user_defined_dpi=300',args)
+            return SimpleNamespace(stdout=b'block_num\tpar_num\tline_num\ttext\tleft\ttop\twidth\theight\tconf\n1\t1\t1\tHello\t20\t40\t80\t20\t91\n')
+        with patch.object(media.shutil,'which',return_value='/usr/bin/tesseract'), patch.object(media.subprocess,'run',side_effect=fake):
+            reader,lang=media._tesseract('en')
+            self.assertEqual(lang,'eng')
+            text,boxes=reader(Image.new('RGB',(200,100)),False)
+            self.assertEqual(text,'Hello')
+            self.assertEqual(boxes[0]['xywh'],[10,20,40,10])
+
+    def test_asr_parameters_and_measured_confidence(self):
+        import numpy as np,sys
+        from types import SimpleNamespace,ModuleType
+        from unittest.mock import Mock
+        word=SimpleNamespace(word=' API',start=0.1,end=0.5,probability=0.8)
+        seg=SimpleNamespace(start=0.1,end=0.5,text='API',words=[word])
+        model=Mock()
+        model.transcribe.return_value=([seg],SimpleNamespace(language='en',duration=1.0,duration_after_vad=0.6))
+        fw=ModuleType('faster_whisper'); fw.WhisperModel=Mock(return_value=model)
+        util=ModuleType('faster_whisper.utils'); util.download_model=Mock(return_value=str(self.folder))
+        for name in ('model.bin','config.json','tokenizer.json'):
+            (self.folder/name).write_text('fixture')
+        stats={};speech=[]
+        with patch.dict(sys.modules,{'faster_whisper':fw,'faster_whisper.utils':util}), patch.object(media,'_pcm',return_value=[(0,np.ones(16000,dtype=np.float32))]), patch.object(media,'_tones',return_value=[]):
+            ok=media._recognize(None,0,0,0,1000,{'mode':'detail','device':'cpu','_asr_title':'API and GitHub'},stats,lambda *a:None,[],speech,[],False)
+        self.assertTrue(ok)
+        opts=model.transcribe.call_args.kwargs
+        self.assertEqual(opts['beam_size'],5)
+        self.assertEqual(opts['vad_parameters']['min_silence_duration_ms'],2000)
+        self.assertEqual(opts['hotwords'],'API GitHub')
+        self.assertEqual(stats['asr_calls'],1)
+        self.assertEqual(stats['asr_vad_removed_ms'],400)
+        self.assertAlmostEqual(speech[0]['mean_word_probability'],0.8)
+
 if __name__=='__main__':
     unittest.main()

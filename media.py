@@ -629,21 +629,42 @@ def _recognize(path, audio, origin, lo, hi, opt, stats, tick, warnings, speech, 
                             compute_type='int8' if backend=='cpu' else 'float16',
                             cpu_threads=min(os.cpu_count() or 2, 6),
                             local_files_only=True)
+    # Hints are limited to explicitly observed technical terms in the source title.
+    # Do not feed a generated transcript or unverified terms to the recognizer.
+    title = str(opt.get('_asr_title') or '')[:300]
+    hints = list(dict.fromkeys(re.findall(r'(?<![\w])(?:[A-Z]{2,}[0-9]*|[A-Za-z]+[A-Z][A-Za-z0-9]*|[A-Za-z]+[.][A-Za-z0-9]+)(?![\w])', title)))[:16]
     def run(buf):
         tick('asr',begin-lo,hi-lo)
         lang = opt.get('language','auto')
-        chunks, meta = model.transcribe(buf,language=None if lang=='auto' else lang,
-                    vad_filter=True, vad_parameters={'min_silence_duration_ms':600,'speech_pad_ms':350},
-                    beam_size=3, word_timestamps=True, condition_on_previous_text=False)
+        stats['asr_calls'] = stats.get('asr_calls',0)+1
+        kwargs = dict(language=None if lang=='auto' else lang,
+                      vad_filter=True, vad_parameters={'min_silence_duration_ms':2000,'speech_pad_ms':400},
+                      beam_size=5 if detail else 3, word_timestamps=True,
+                      condition_on_previous_text=False, hallucination_silence_threshold=1.0)
+        if hints:
+            kwargs['hotwords'] = ' '.join(hints)
+        chunks, meta = model.transcribe(buf, **kwargs)
+        original = getattr(meta,'duration',None)
+        filtered = getattr(meta,'duration_after_vad',None)
+        if isinstance(original,(int,float)) and isinstance(filtered,(int,float)):
+            stats['asr_vad_removed_ms'] = stats.get('asr_vad_removed_ms',0)+max(0,round((original-filtered)*1000))
         result = []
         for seg in chunks:
             tick('asr',min(hi-lo,begin-lo+int(seg.start*1000)),hi-lo)
             words = [dict(text=w.word,start_ms=begin+round(w.start*1000),
-                          end_ms=begin+round(w.end*1000)) for w in seg.words or []]
+                          end_ms=begin+round(w.end*1000),
+                          **({'probability':float(w.probability)} if getattr(w,'probability',None) is not None else {}))
+                     for w in seg.words or []]
             a,b = max(begin,begin+round(seg.start*1000)),min(limit,begin+round(seg.end*1000))
             txt = seg.text.strip()
             if b>a and txt:
-                result.append(_event('speech',a,b,txt,'asr',f'audio:{a}-{b}', words=words,language=meta.language))
+                extra = {}
+                probabilities = [w['probability'] for w in words if 'probability' in w]
+                if probabilities:
+                    extra['mean_word_probability'] = sum(probabilities)/len(probabilities)
+                result.append(_event('speech',a,b,txt,'asr',f'audio:{a}-{b}', words=words,language=meta.language,**extra))
+            else:
+                stats['asr_empty_segments'] = stats.get('asr_empty_segments',0)+1
         return result
     block_size = 60000*16
     buf = np.zeros(block_size, dtype='f')
@@ -752,10 +773,15 @@ def _tesseract(lang):
     if not selected:
         raise RuntimeError('No OCR languages')
     def read(image, detailed):
+        from PIL import Image
         data = io.BytesIO()
-        image.save(data, format='PNG')
+        width,height = image.size
+        scale = max(1.0,min(2.0,2560/max(width,height)))
+        scaled = image.resize((round(width*scale),round(height*scale)),Image.Resampling.BICUBIC) if scale>1 else image
+        sx,sy = scaled.width/width,scaled.height/height
+        scaled.save(data, format='PNG',dpi=(300,300))
         rows = csv.DictReader(io.StringIO(call(['stdin','stdout','-l',selected,'--psm',
-                                    '6' if detailed else '11','tsv'], data.getvalue())),delimiter='\t',quoting=csv.QUOTE_NONE)
+                                    '6' if detailed else '11','-c','user_defined_dpi=300','-c','preserve_interword_spaces=1','tsv'], data.getvalue())),delimiter='\t',quoting=csv.QUOTE_NONE)
         lines, boxes = {}, []
         for row in rows:
             text = (row.get('text') or '').strip()
@@ -763,7 +789,7 @@ def _tesseract(lang):
                 continue
             key = tuple(row[k] for k in ('block_num','par_num','line_num'))
             lines.setdefault(key,[]).append(text)
-            boxes.append(dict(text=text,xywh=[int(row[k]) for k in ('left','top','width','height')],
+            boxes.append(dict(text=text,xywh=[round(int(row[k])/factor) for k,factor in zip(('left','top','width','height'),(sx,sy,sx,sy))],
                               score=float(row['conf'])))
         return '\n'.join(' '.join(line) for line in lines.values()),boxes
     return read,selected
@@ -815,8 +841,9 @@ def analyze(source: str, folder: Path, options: dict, progress, cancelled) -> di
     if path.suffix.lower()=='.txt':
         from yttext import read_transcript
         return read_transcript(path,options,progress,cancelled)
+    opt['_asr_title'] = title
     warnings, events = [],[]
-    stats = dict(frames_decoded=0,frames_checked=0,frames_saved=0,ocr_calls=0,vision_calls=0)
+    stats = dict(frames_decoded=0,frames_checked=0,frames_saved=0,ocr_calls=0,ocr_errors=0,ocr_empty=0,vision_calls=0,asr_calls=0)
     partial = False
     media_path = str(path)
     if path.suffix.lower() in ('.srt','.vtt'):
@@ -926,6 +953,7 @@ def _screens(path,folder,video,origin,lo,hi,opt,stats,tick,warnings,events):
     prev = prev_jpg = None
     previous_frame = None
     seen = {}
+    consecutive_ocr_errors = 0
     def selected_frames():
         # Include the frame already visible at the clip start.
         prior = None
@@ -956,7 +984,7 @@ def _screens(path,folder,video,origin,lo,hi,opt,stats,tick,warnings,events):
         if changed:
             fast_until = t+1000
         sample_at = t+ (1 if detail else 125 if fast_until>t else 500)
-        if (not changed and t-last<10000) or (changed and t-last<(120 if detail else 500)):
+        if (not changed and t-last<10000 and not (read and consecutive_ocr_errors)) or (t-last<(120 if detail else 500)):
             continue
         if stats['frames_saved']%50 == 0 and shutil.disk_usage(out).free<64*1024**2:
             warnings.append('Недостаточно места для следующих кадров.')
@@ -975,11 +1003,21 @@ def _screens(path,folder,video,origin,lo,hi,opt,stats,tick,warnings,events):
                 if detail and getattr(read,'__name__','')!='read_native' and (not text or any(b['score']<45 for b in boxes)):
                     stats['ocr_calls'] += 1
                     alt, alt_boxes = read(img,True)
-                    if sum(b['score'] for b in alt_boxes)>sum(b['score'] for b in boxes):
+                    if (not text and alt) or sum(b['score'] for b in alt_boxes)>sum(b['score'] for b in boxes):
                         text,boxes = alt,alt_boxes
+                consecutive_ocr_errors = 0
+                if not text:
+                    stats['ocr_empty'] = stats.get('ocr_empty',0)+1
+            except InterruptedError:
+                raise
             except Exception:
-                warnings.append(f'Ошибка OCR на {t} мс. Продолжаем без OCR.')
-                read,ok = None,False
+                stats['ocr_errors'] = stats.get('ocr_errors',0)+1
+                consecutive_ocr_errors += 1
+                ok = False
+                warnings.append(f'Ошибка OCR на {t} мс (попытка {consecutive_ocr_errors}/3).')
+                if consecutive_ocr_errors>=3:
+                    warnings.append('OCR остановлено после трёх последовательных ошибок.')
+                    read = None
         if current_text and text!=current_text['text']:
             current_text['end_ms'] = t
             current_text = None

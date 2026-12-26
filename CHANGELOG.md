@@ -4,6 +4,14 @@ Each tagged release has a dated entry here and matching patch notes on GitHub Re
 
 ## Unreleased
 
+## 2.0.0-alpha.3 — 2026-12-26 (v2-web branch)
+
+- Improve Tesseract OCR preprocessing for smaller frames, preserving bounding-box coordinates in the original image. Recover from individual OCR errors and stop after three consecutive failures; count errors and empty reads separately.
+- Tune Whisper VAD and detail-mode beam search, use source-title technical terms as optional hotwords, and report actual word probabilities and VAD duration when available.
+- Improve diverse study-note extraction and source-preserving resource links; enrich exports with interval coverage and explicitly temporal evidence cross-references.
+- Add a reproducible synthetic benchmark toolkit. Synthetic fixtures do not establish accuracy on real-world videos, multilingual OCR, speech, or competitor parity.
+- Existing website remains a private preview; social-platform media access restrictions, visual semantic interpretation and detected-table reconstruction remain unresolved.
+
 ## 2.0.0-alpha.2 — 2026-12-26 (v2-web branch)
 
 - Simplify the interface to a conventional responsive website: paste a link, start, view the library. Remove PWA installation prompts and service worker registration.

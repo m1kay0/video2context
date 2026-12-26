@@ -1,9 +1,12 @@
 import copy
 import json
+from pathlib import Path
+import re
 import unittest
 from unittest.mock import patch
 
 from exporter import render
+from study import _candidates, _highlights, _template_key, MAX_HIGHLIGHT_CHARS
 
 
 def ev(i, text, kind="speech", start=0, end=1000, source="whisper"):
@@ -33,7 +36,11 @@ class StudyExportsTests(unittest.TestCase):
         self.assertEqual(repo["kind"], "github_repository")
         self.assertFalse(repo["verified"])
         self.assertEqual([(x["event_id"], x["kind"], x["source"], x["start_ms"]) for x in repo["mentions"]],
-                         [("1", "speech", "whisper", 0), ("2", "screen_text", "ocr", 3000)])
+                         [("1", "speech", "whisper", 0), ("2", "screen_text", "ocr", 3000),
+                          ("2", "screen_text", "ocr", 3000)])
+        self.assertEqual(repo["deep_links"], ["https://github.com/foo/bar/blob/main/README.md",
+                                              "https://github.com/foo/bar/issues/1"])
+        self.assertNotEqual(repo["mentions"][1]["text_offset"], repo["mentions"][2]["text_offset"])
         self.assertEqual(set(entries), {"https://github.com/foo/bar", "https://example.com/docs",
                                       "https://github.com/topics/python", "https://evil.com/github.com/foo/other"})
         self.assertNotIn("SECRET", files["resources.json"])
@@ -125,12 +132,70 @@ class StudyExportsTests(unittest.TestCase):
         notes = files["notes.md"]
         chosen = [event for event in events if "    " + event["text"] + "\n" in notes]
         self.assertLessEqual(len(chosen), 12)
-        self.assertGreaterEqual(len(chosen), 10)
+        self.assertEqual(len(chosen), 2)  # all 149 candidates share the same numeric template
         self.assertGreater(chosen[-1]["start_ms"], 125000)
         self.assertEqual([notes.index(event["text"]) for event in chosen],
                          sorted(notes.index(event["text"]) for event in chosen))
         self.assertEqual(files["transcript.txt"].count("Important step"), len(events))
         self.assertEqual(files, render(dict(events=events)))
+
+    def test_synthetic_13min_highlights_select_distinct_templates(self):
+        fixture = (Path(__file__).parent / "tests/synthetic_13min.srt").read_text(encoding="utf-8")
+        events = [ev(i, "\n".join(block.splitlines()[2:]), start=i * 10000, end=(i+1) * 10000)
+                  for i, block in enumerate(re.split(r"\n\s*\n", fixture.strip()))]
+        candidates = _candidates(events)
+        self.assertEqual(len(candidates), 78)
+        selected = _highlights(events)
+        templates = [_template_key(excerpt) for _, excerpt in selected]
+        self.assertEqual(len(selected), 8)
+        self.assertGreaterEqual(len(set(templates)), 5)
+        self.assertTrue(all(templates.count(template) <= 2 for template in set(templates)))
+        for prefix in ("Задача", "Изначальное значение", "Результат проверки", "Сохраните"):
+            self.assertTrue(any(excerpt.startswith(prefix) for _, excerpt in selected), prefix)
+        self.assertEqual([event["start_ms"] for event, _ in selected],
+                         sorted(event["start_ms"] for event, _ in selected))
+
+    def test_long_ocr_is_chunked_and_raw_duplicates_remain(self):
+        long_text = "\n".join(["Наладьте интерфейс таблицы.", "Результаты проверки: " + "содержимое " * 100,
+                               "Изначальное значение: подтвердилось."])
+        duplicate = "Do not close the window before confirmation."
+        events = [ev(1, long_text, "screen_text", 0, 1000, "ocr"),
+                  ev(2, duplicate, start=1000, end=2000),
+                  ev(3, duplicate, start=2000, end=3000)]
+        candidates = _candidates(events)
+        self.assertTrue(all(len(text) <= MAX_HIGHLIGHT_CHARS for _, text, _ in candidates))
+        self.assertGreater(len([text for event, text, _ in candidates if event["id"] == "1"]), 1)
+        self.assertEqual([text for _, text, _ in candidates].count(duplicate), 2)
+        files = render(dict(events=events))
+        self.assertEqual(files["transcript.txt"].count(duplicate), 2)
+        self.assertLessEqual(files["notes.md"].count(duplicate), 1)
+        self.assertIn("Наладьте интерфейс таблицы.", files["full.md"])
+        self.assertIn("Изначальное значение: подтвердилось.", files["full.md"])
+        self.assertIn("Экран (OCR)", files["notes.md"])
+
+    def test_scheme_less_resources_and_sensitive_context(self):
+        events = [ev(1, "Руководство: example.com/docs?token=SECRET1#SECRET2. "
+                        "See www.example.org. Email: person@example.net/file. "
+                        "Don't match foo/bar, report.pdf, www.example.com:8080/path?token=SECRET8, "
+                        "https://guest:SECRET3@private.example.com or "
+                        "ftp://other.example.com?key=SECRET4; example.net?secret=SECRET9"),
+                  ev(2, "API: github.com/Foo/Bar/blob/main/SomeFile.md?key=SECRET5#SECRET6",
+                     start=1000, end=2000),
+                  ev(3, "API: github.com/Foo/Bar/blob/main/SomeFile.md?key=SECRET7",
+                     start=2000, end=3000)]
+        files = render(dict(events=events))
+        idx = {item["url"]: item for item in json.loads(files["resources.json"])["resources"]}
+        self.assertEqual(set(idx), {"https://example.com/docs", "https://www.example.org/",
+                                   "https://github.com/foo/bar"})
+        repo = idx["https://github.com/foo/bar"]
+        self.assertEqual(repo["deep_links"], ["https://github.com/foo/bar/blob/main/SomeFile.md"])
+        self.assertEqual(len(repo["mentions"]), 2)
+        self.assertEqual(repo["category"], "api")
+        self.assertIn("API:", repo["mentions"][0]["context"])
+        self.assertIn("Руководство:", idx["https://example.com/docs"]["mentions"][0]["context"])
+        self.assertIn("Контекст:", files["resources.md"])
+        for name in ("resources.json", "resources.md"):
+            self.assertNotIn("SECRET", files[name])
 
     def test_empty_and_sources(self):
         files = render(dict(events=[], source=r"C:\private\test.mp4"))

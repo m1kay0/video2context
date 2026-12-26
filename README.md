@@ -1,8 +1,8 @@
 # Video2Context
 
-> **Web preview — 2.0.0-alpha.2** (branch `v2-web`). [Open the private website](https://video2context.opal-vale-6407.chatgpt.site). The interface is hosted; the Modal compute backend requires an authorized account and verified no-overage budget before deployment. See [Web setup](docs/WEB.md) and [cloud deployment](deploy/MODAL.md). The stable Windows version and main branch remain unchanged.
+> **Web preview — 2.0.0-alpha.3** (branch `v2-web`). [Open the private website](https://video2context.opal-vale-6407.chatgpt.site). The private website uses a server-side Modal backend; deployment remains gated by the operator’s verified no-overage budget. See [Web setup](docs/WEB.md) and [cloud deployment](deploy/MODAL.md). The stable Windows version and main branch remain unchanged.
 
-**Turn videos into searchable, timestamped learning materials.** Video2Context transcribes speech, reads text from changing frames, highlights useful passages, and extracts mentioned links and GitHub repositories. Keep the transcript and notes on your PC, or share compact context with an AI assistant.
+**Turn videos into searchable, timestamped learning materials.** Video2Context transcribes speech, reads text from changing frames, highlights useful passages, and extracts mentioned links and GitHub repositories. Review transcripts, notes and resource links in the browser, or export compact context for an AI assistant.
 
 **[Download the latest verified Windows x64 release](https://github.com/m1kay0/video2context/releases/latest)** · [Patch notes](CHANGELOG.md) · [Run from source](#run-from-source)
 
@@ -10,7 +10,15 @@ Stable desktop version: **1.1.1**. The download page lists the most recently pub
 
 ![Video2Context desktop workspace with source controls and document preview](docs/images/video2context.png)
 
-## Start here
+## Web preview — start here
+
+Open the [private site](https://video2context.opal-vale-6407.chatgpt.site), paste a supported public video URL or upload an authorized file, choose the analysis mode, and start processing. All media decoding, speech recognition and OCR run on the server. Review the transcript, extractive notes, resources and report in the browser; download the exports if needed. No Windows installation or PowerShell is necessary.
+
+Platform access restrictions still apply. The private preview has no guaranteed public-video access or production performance SLA. Reprocess an old job to apply the new media engine; its existing exports can be viewed without reprocessing.
+
+See the [benchmark methodology and measured pilot results](docs/BENCHMARK.md) for what has and has not been validated.
+
+## Legacy Windows version
 
 1. Open the Windows x64 executable from Releases on Windows 10 or 11. The unsigned executable unpacks its Python runtime on first launch. The interface is currently in Russian.
 2. Select a local recording with **Выбрать файл** (Choose file) or paste a public YouTube, TikTok or Instagram Reel URL. For a first run without a speech model, try the [sample subtitles](tests/synthetic_13min.srt).

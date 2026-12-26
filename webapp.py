@@ -97,7 +97,7 @@ def create_app(home, password, origin='http://localhost:8080', *, engine=None):
 
     @app.get('/api/session')
     def status():
-        return jsonify(authenticated=bool(session.get('authenticated')), version='2.0.0-alpha.2', backend_connected=True, max_upload_bytes=MAX_UPLOAD)
+        return jsonify(authenticated=bool(session.get('authenticated')), version='2.0.0-alpha.3', backend_connected=True, max_upload_bytes=MAX_UPLOAD)
 
     @app.post('/api/login')
     def login():
