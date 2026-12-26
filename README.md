@@ -1,10 +1,12 @@
 # Video2Context
 
+> **Web architecture preview — 2.0.0-alpha.1** (branch `v2-web`). The private server/PWA is ready for local deployment; see [Web setup and limitations](docs/WEB.md). The stable Windows version and main branch remain unchanged.
+
 **Turn videos into searchable, timestamped learning materials.** Video2Context transcribes speech, reads text from changing frames, highlights useful passages, and extracts mentioned links and GitHub repositories. Keep the transcript and notes on your PC, or share compact context with an AI assistant.
 
 **[Download the latest verified Windows x64 release](https://github.com/m1kay0/video2context/releases/latest)** · [Patch notes](CHANGELOG.md) · [Run from source](#run-from-source)
 
-Source version: **1.1.1**. The download page lists the most recently published binary and SHA-256 checksum.
+Stable desktop version: **1.1.1**. The download page lists the most recently published binary and SHA-256 checksum.
 
 ![Video2Context desktop workspace with source controls and document preview](docs/images/video2context.png)
 
@@ -37,7 +39,7 @@ For a long recording, set a token budget to split the output into parts. The est
 - **Screen** · The app samples frames, detects changes and filters repeated text. The Windows build uses Windows OCR with installed language packs. Source users can install Tesseract and add it to PATH. Optional local Ollama support adds scene descriptions with `gemma3:4b`.
 - **Online video** · The existing yt-dlp downloader accepts individual public YouTube videos, TikTok videos (including supported short links) and Instagram Reels. No shared accounts or bypass of platform access controls. Platform restrictions can cause downloads to fail.
 - **Notes and resources** · Extractive highlights and links are generated from saved speech and screen text without an extra model or API. Duplicate repository links are grouped; no repository content is fetched or verified.
-- **Captions** · Import SRT, WebVTT or timestamped text directly. For YouTube, yt-dlp may need a JavaScript runtime and FFmpeg. If a download fails, the app can try public captions. If those are unavailable, supply a local file you have permission to process.
+- **Captions** · Import SRT, WebVTT or timestamped text directly. For YouTube, yt-dlp may need a JavaScript runtime and FFmpeg. Captions are a separate explicit mode; full media analysis never silently falls back to captions. If those are unavailable, supply a local file you have permission to process.
 
 **Privacy and cost.** No ChatGPT login or OpenAI API key is required. Local processing uses your computer and consumes no ChatGPT quota. Fetching online media and downloading models require internet access. Projects are stored under `%LOCALAPPDATA%\Video2Context` by default. Set `V2C_HOME` to choose another directory. Check exported text before sharing it with an online service.
 

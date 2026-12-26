@@ -392,7 +392,12 @@ def _download(source, folder, opt, tick):
             return reject('Полученный идентификатор TikTok не совпадает с исходным видео.')
         if platform!='YouTube' and info.get('extractor_key') and info['extractor_key']!=platform:
             return reject('Источник изменился. Допускаются только выбранные публичные платформы.')
+        duration = info.get('duration')
+        if opt.get('_max_duration_ms') and duration and duration*1000>opt['_max_duration_ms']:
+            return reject('Видео превышает допустимую длительность веб-версии.')
         size = info.get('filesize') or info.get('filesize_approx')
+        if opt.get('_max_download_bytes') and size and size>opt['_max_download_bytes']:
+            return reject('Видео превышает допустимый размер веб-версии.')
         if size and size*2 > shutil.disk_usage(folder).free:
             return reject('Недостаточно места для загрузки.')
     ffmpeg = _ffmpeg()
@@ -410,6 +415,8 @@ def _download(source, folder, opt, tick):
     config = dict(noplaylist=True, quiet=True, no_warnings=True, outtmpl=str(folder).replace('%','%%')+'/source.%(format_id)s.%(ext)s',
                   format=fmt, progress_hooks=[report], match_filter=check, retries=2,
                   socket_timeout=25, overwrites=True, cachedir=False)
+    if opt.get('_max_download_bytes'):
+        config['max_filesize'] = opt['_max_download_bytes']
     if ffmpeg:
         config['ffmpeg_location'] = ffmpeg
     config.update(js_runtimes=_js_runtimes(),logger=_QuietYDL())
@@ -803,6 +810,8 @@ def analyze(source: str, folder: Path, options: dict, progress, cancelled) -> di
         title = path.stem
     if not path.is_file():
         raise FileNotFoundError('Файл не найден.')
+    if opt.get('_max_download_bytes') and path.stat().st_size>opt['_max_download_bytes']:
+        raise ValueError('Файл превышает допустимый размер веб-версии.')
     if path.suffix.lower()=='.txt':
         from yttext import read_transcript
         return read_transcript(path,options,progress,cancelled)
@@ -826,6 +835,8 @@ def analyze(source: str, folder: Path, options: dict, progress, cancelled) -> di
         media_path = ''
     else:
         duration,origin,audio,video = _probe(path)
+        if opt.get('_max_duration_ms') and duration>opt['_max_duration_ms']:
+            raise ValueError('Видео превышает допустимую длительность веб-версии.')
         if '://' in source and opt.get('mode','balanced')!='speech' and video is None:
             raise RuntimeError('Медиа получено без видеодорожки. Полный анализ невозможен.')
         lo, hi = _bounds(opt,duration)
