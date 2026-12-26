@@ -38,6 +38,10 @@ export default {
     const path = url.pathname;
     if(path.startsWith('/api/')) {
       if(!apiPath.test(path) || url.search) return json({error:'Неизвестный запрос.'},404);
+      // Never use the backend credential for an anonymous visitor or a different
+      // account, even if the Site's visibility is changed in the future.
+      const ownerManaged=Boolean(env.V2C_BACKEND_PASSWORD && env.V2C_OWNER_EMAIL);
+      if(ownerManaged && (request.headers.get('oai-authenticated-user-email')||'').toLowerCase()!==env.V2C_OWNER_EMAIL.toLowerCase()) return json({error:'Доступ только владельцу.'},403);
       const isMutation = request.method==='POST';
       if(!isMutation && !['GET','HEAD'].includes(request.method)) return json({error:'Метод не поддерживается.'},405);
       if(isMutation && (request.headers.get('Origin')!==url.origin || request.headers.get('X-V2C')!=='1')) {
@@ -72,8 +76,20 @@ export default {
           ...(isMutation?{body}:{}),redirect:'manual'});
         if(upstream.status>=300 && upstream.status<400) return json({error:'Сервер вернул неожиданный редирект.'},502);
         if(path==='/api/session' && request.method==='GET' && upstream.ok){
-          const state=await upstream.json();
-          return json({...state, backend_connected:true,max_upload_bytes:Math.min(MAX_UPLOAD,Number(state.max_upload_bytes)||MAX_UPLOAD)});
+          let state=await upstream.json();
+          let loginCookies=[];
+          if(ownerManaged && !state.authenticated) {
+            const login=await fetch(backend+'/api/login',{method:'POST',
+              headers:{Origin:backend,'X-V2C':'1','Content-Type':'application/json'},
+              body:JSON.stringify({password:env.V2C_BACKEND_PASSWORD}),redirect:'manual'});
+            if(!login.ok) return json({authenticated:false,backend_connected:false,version:'2.0.0-alpha.2',max_upload_bytes:MAX_UPLOAD});
+            loginCookies=setCookies(login.headers).filter(entry=>/^v2c_session=/.test(entry) && !/;\s*Domain=/i.test(entry));
+            if(loginCookies.length!==1) return json({authenticated:false,backend_connected:false,version:'2.0.0-alpha.2',max_upload_bytes:MAX_UPLOAD});
+            state={...state,authenticated:true};
+          }
+          const result=json({...state, owner_managed:ownerManaged, backend_connected:true,max_upload_bytes:Math.min(MAX_UPLOAD,Number(state.max_upload_bytes)||MAX_UPLOAD)});
+          for(const entry of loginCookies) result.headers.append('Set-Cookie',entry);
+          return result;
         }
         const responseHeaders=new Headers(common);
         for(const field of ['Content-Type','Content-Disposition','Content-Range','Accept-Ranges','Content-Length']) {

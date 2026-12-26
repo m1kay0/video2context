@@ -103,12 +103,13 @@ function updateUploadLimit(value) {
     : DEFAULT_UPLOAD_LIMIT;
   if (!selectedFile) text('file-name', uploadHint());
 }
+let ownerManaged = false;
 function availability(connected) {
   backendConnected = connected;
   $('submit').disabled = !connected;
   $('file').disabled = !connected;
   $('search').disabled = !connected;
-  show('logout', connected);
+  show('logout', connected && !ownerManaged);
   show('reconnect', !connected);
   $('server-note').classList.toggle('unavailable', !connected);
   text('server-note-title', connected ? 'Обработка на сервере' : 'Сервер обработки не подключён');
@@ -149,6 +150,7 @@ async function boot() {
   text('boot-message', 'Если сервер был неактивен, подключение может занять больше времени.');
   try {
     const s = await api('session');
+    ownerManaged = s.owner_managed === true;
     updateUploadLimit(s.max_upload_bytes);
     if (s.backend_connected === false) backendUnavailable();
     else if (s.authenticated) await enter();

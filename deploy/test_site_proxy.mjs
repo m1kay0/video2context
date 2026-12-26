@@ -24,3 +24,22 @@ res=await worker.fetch(request('/api/jobs'),{V2C_BACKEND_ORIGIN:'https://backend
 assert.equal(res.status,502);
 assert.equal(res.headers.get('Location'),null);
 console.log('Cloud proxy tests passed');
+const managed={V2C_BACKEND_ORIGIN:'https://backend.example',V2C_BACKEND_PASSWORD:'test-private-machine-key',V2C_OWNER_EMAIL:'owner@example.test'};
+res=await worker.fetch(request('/api/session'),managed);
+assert.equal(res.status,403);
+res=await worker.fetch(request('/api/jobs',{headers:{'oai-authenticated-user-email':'other@example.test'}}),managed);
+assert.equal(res.status,403);
+let called=0;
+globalThis.fetch=async (url,options)=>{
+  called++;
+  if(url.endsWith('/api/session'))return new Response('{"authenticated":false,"backend_connected":true}',{headers:{'Content-Type':'application/json'}});
+  assert.equal(url,'https://backend.example/api/login');
+  assert.equal(JSON.parse(options.body).password,'test-private-machine-key');
+  return new Response('{"ok":true}',{headers:{'Set-Cookie':'v2c_session=secretcookie; Secure; HttpOnly; SameSite=Strict; Path=/'}});
+};
+res=await worker.fetch(request('/api/session',{headers:{'oai-authenticated-user-email':'owner@example.test'}}),managed);
+assert.equal(called,2);
+assert.equal(res.status,200);
+assert.equal((await res.json()).authenticated,true);
+assert.match(res.headers.get('Set-Cookie'),/^v2c_session=secretcookie/);
+console.log('Owner-only automatic sign-in: passed');

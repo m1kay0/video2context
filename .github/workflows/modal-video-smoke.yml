@@ -1,0 +1,23 @@
+name: Modal live video smoke test
+on:
+  push:
+    branches: [v2-web]
+    paths: ['deploy/modal-video-smoke.json']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/v2-web' && vars.V2C_MODAL_ZERO_COST_CONFIRMED == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r deploy/requirements-modal.txt
+      - name: Test deployed server on one video URL
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID || secrets.VIDEO_SECRET_ALONE }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET || secrets.VIDEO_SECRET_ALONE_SECOND }}
+        run: modal run deploy/smoke_video.py

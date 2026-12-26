@@ -24,4 +24,4 @@ jobs:
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET || secrets.VIDEO_SECRET_ALONE_SECOND }}
         run: |
           test -n "$MODAL_TOKEN_ID" && test -n "$MODAL_TOKEN_SECRET"
-          python deploy/bootstrap_modal.py
+          modal deploy modal_app.py
