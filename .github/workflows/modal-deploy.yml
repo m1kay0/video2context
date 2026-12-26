@@ -1,0 +1,27 @@
+name: Deploy private Modal backend (opt-in)
+on:
+  workflow_dispatch:
+  push:
+    branches: [v2-web]
+    paths: ['deploy/modal-release.json']
+permissions:
+  contents: read
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/v2-web' && vars.V2C_MODAL_ZERO_COST_CONFIRMED == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install deployment SDK
+        run: python -m pip install -r deploy/requirements-modal.txt
+      - name: Deploy authorized backend
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: |
+          test -n "$MODAL_TOKEN_ID" && test -n "$MODAL_TOKEN_SECRET"
+          modal deploy modal_app.py

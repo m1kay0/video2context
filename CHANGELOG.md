@@ -4,6 +4,15 @@ Each tagged release has a dated entry here and matching patch notes on GitHub Re
 
 ## Unreleased
 
+## 2.0.0-alpha.2 — 2026-12-26 (v2-web branch)
+
+- Simplify the interface to a conventional responsive website: paste a link, start, view the library. Remove PWA installation prompts and service worker registration.
+- Publish a separate private website with an HTTPS-only reverse proxy; no analysis runs locally, and processing is explicitly unavailable until an authorized compute backend is connected.
+- Add an optional Modal background-worker and persistent Volume/Dict adapter with a bounded queue and no embedded credentials. Actual Modal deployment requires verified no-overage limits and account authorization.
+- Categorize extracted GitHub repositories and web resources by topic, marking heuristic and ambiguous classifications, preserving evidence and timestamps.
+- Keep desktop stable; expand API, worker, classification and proxy tests.
+
+
 ## 2.0.0-alpha.1 — 2026-12-26 (v2-web branch)
 
 - Add a private single-user, installable browser workspace with server-side processing, persistent queue and library.

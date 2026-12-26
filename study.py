@@ -1,6 +1,6 @@
-"""Local, deterministic study exports: evidence selection and explicit URL extraction.
+"""Deterministic study exports: evidence selection, explicit URLs and tentative topics.
 
-No network, external model, execution or inference about the video's claims.
+No network, external model, execution or verification of the video's claims.
 """
 from collections import Counter
 from ipaddress import ip_address
@@ -34,6 +34,46 @@ _GITHUB_RESERVED = set("""about account accounts actions apps collections codesp
     enterprise enterprises events explore features issues join login logout marketplace new notifications
     organizations orgs pricing pulls readme search security sessions settings signup site sponsors
     stars topics trending users""".split())
+
+# Stable IDs for downstream consumers; these are word hints, not verified descriptions.
+# Match whole words/terms (not arbitrary substrings or a URL's query string).
+_TOPIC_RULES = (
+    ("animation", "Анимация и графика", (
+        ("animation", r"animations?|animated|animate|gsap|motion|lottie|webgl|threejs"),
+        ("анимация / анімація", r"анимац\w*|анімац\w*|animacj\w*"),
+    )),
+    ("ui", "Интерфейсы и фронтенд", (
+        ("frontend / ui", r"front[- ]?end|ui|ux|css|html|tailwindcss|tailwind|bootstrap|react|vue|svelte|shadcn"),
+        ("интерфейс / інтерфейс", r"интерфейс\w*|інтерфейс\w*|фронтенд\w*|interfejs\w*"),
+    )),
+    ("api", "API и интеграции", (
+        ("api / integrations", r"apis?|rest|graphql|openapi|webhooks?|integrations?"),
+        ("интеграции / інтеграції", r"интеграц\w*|інтеграц\w*|integracj\w*"),
+    )),
+    ("devtools", "Инструменты разработки", (
+        ("dev tools / cli", r"dev[- ]?tools?|cli|linters?|eslint|debuggers?|testing|pytest|docker|webpack|vite|ci[- ]?cd|sdk"),
+        ("отладка / тестирование", r"отлад\w*|тестирован\w*|налагоджен\w*|testowan\w*"),
+    )),
+    ("ai", "ИИ и машинное обучение", (
+        ("ai / ml", r"ai|ml|llms?|machine[- ]learning|whisper|transformers?|pytorch"),
+        ("машинное обучение / нейросеть", r"нейросет\w*|нейромереж\w*|машинн\w*\s+обучен\w*|штучн\w*\s+інтелект\w*"),
+    )),
+    ("data", "Данные и базы данных", (
+        ("database / sql", r"databases?|sql|sqlite|postgres(?:ql)?|mysql|mongodb|orm|analytics"),
+        ("базы данных / бази даних", r"баз\w*\s+данн\w*|баз\w*\s+даних|baz\w*\s+danych"),
+    )),
+    ("learning", "Обучение и документация", (
+        ("learning / tutorials", r"tutorials?|courses?|learn|lessons?|docs|documentation"),
+        ("обучение / навчання", r"обучен\w*|навчан\w*|курс\w*|документац\w*|szkolen\w*"),
+    )),
+)
+_TOPIC_PATTERNS = {
+    key: tuple((label, re.compile(r"(?<![^\W_])(?:" + pattern + r")(?![^\W_])", re.I))
+               for label, pattern in rules)
+    for key, _, rules in _TOPIC_RULES
+}
+_TOPIC_LABELS = {key: label for key, label, _ in _TOPIC_RULES}
+_TOPIC_LABELS.update({"ambiguous": "Неоднозначная тема", "uncategorized": "Без категории"})
 
 
 def _time(ms):
@@ -150,13 +190,49 @@ def _clean_url(raw):
     return "website", urlunsplit((parsed.scheme, host, path or "/", "", ""))
 
 
+def _topic_matches(text):
+    """Return configured, safe rule labels, never arbitrary untrusted excerpt text."""
+    for key, patterns in _TOPIC_PATTERNS.items():
+        for label, pattern in patterns:
+            if pattern.search(text):
+                yield key, label
+
+
+def _classify_resource(resource, context_signals):
+    parsed = urlsplit(resource["url"])
+    # Avoid interpreting the TLD (.ai, .ml, etc.) as a topic. For GitHub repositories
+    # omit the owner: a developer's handle isn't evidence of the repository's purpose.
+    if resource["kind"] == "github_repository":
+        url_hint = parsed.path.rsplit("/", 1)[-1]
+    else:
+        url_hint = ".".join(parsed.hostname.split(".")[:-1]) + "/" + parsed.path
+    signals = [{"category": key, "rule": rule, "source": "url"}
+               for key, rule in _topic_matches(url_hint)]
+    url_categories = {signal["category"] for signal in signals}
+    signals.extend(context_signals.values())
+    context_categories = {signal["category"] for signal in context_signals.values()}
+    # A unique URL hint is preferred to a contextual hint. Ties are not guessed.
+    strongest = url_categories or context_categories
+    selected = (next(iter(strongest)) if len(strongest) == 1
+                else "ambiguous" if strongest else "uncategorized")
+    candidates = [key for key, _, _ in _TOPIC_RULES if key in (url_categories | context_categories)]
+    resource.update({"category": selected, "category_label": _TOPIC_LABELS[selected],
+                     "classification": {
+                         "method": "keyword_heuristic_v1",
+                         "verified": False,
+                         "candidates": candidates,
+                         "signals": signals,
+                     }})
+
+
 def _resources(events):
-    found = {}
+    found, contexts = {}, {}
     for event in events:
         if event["kind"] not in ("speech", "screen_text"):
             continue
         event_urls = set()
-        for match in _URL.finditer(event["text"]):
+        matches = list(_URL.finditer(event["text"]))
+        for match in matches:
             detected = _clean_url(match.group(0))
             if not detected or detected in event_urls:
                 continue
@@ -164,6 +240,18 @@ def _resources(events):
             kind, url = detected
             entry = found.setdefault(detected, {"kind": kind, "url": url, "verified": False, "mentions": []})
             entry["mentions"].append(_evidence(event))
+            # Do not attribute shared context to multiple links in one event.
+            if len(matches) == 1:
+                # Only a small window next to the explicit link; the URL itself (including
+                # any query string) is excluded and never enters exported rule evidence.
+                near = (event["text"][max(0, match.start() - 150):match.start()] + " " +
+                        event["text"][match.end():match.end() + 150])
+                signals = contexts.setdefault(detected, {})
+                for key, rule in _topic_matches(near):
+                    signals.setdefault((key, rule), {"category": key, "rule": rule,
+                                                     "source": "single_link_context", "event_id": event["id"]})
+    for detected, resource in found.items():
+        _classify_resource(resource, contexts.get(detected, {}))
     return list(found.values())
 
 
@@ -191,12 +279,15 @@ def render(events, source, title, warnings=(), state=None):
     gaps = sum(event["kind"] == "gap" for event in events)
     if gaps:
         notes.append(f"Внимание: отмечено пропусков обработки — {gaps}.\n\n")
-    notes.append(f"Найдено явных ссылок: {len(resources)}. См. resources.md; "
+    notes.append(f"Найдено явных ссылок: {len(resources)}. См. resources.md "
+                 "с предварительной группировкой по темам; "
                  "полная речь — transcript.txt, полные события — full.md.\n")
 
     index = ["# Найденные ресурсы\n\nЯвные ссылки из речи и текста на экране. "
              "Существование и содержимое не проверялись. Параметры запроса и фрагменты URL удалены; "
              "ссылки GitHub по возможности сведены к адресу репозитория. "
+             "Категории — неподтверждённая эвристика по ключевым словам в адресе и ближайшем контексте "
+             "единственной ссылки; при неоднозначности сохраняются варианты, а не угадывается назначение. "
              "Проверьте ссылку и исходный фрагмент перед переходом.\n\n", origin]
     if not resources:
         index.append("Явных ссылок не обнаружено.\n")
@@ -204,12 +295,22 @@ def render(events, source, title, warnings=(), state=None):
         group = [resource for resource in resources if resource["kind"] == kind]
         if group:
             index.append(f"## {heading}\n\n")
-        for resource in group:
-            index.append(_literal(resource["url"]) + "\n\n")
-            for mention in resource["mentions"]:
-                label = "Речь" if mention["kind"] == "speech" else "Экран (OCR)"
-                index.append(_literal(f"{_span(mention)} · {label} · [{mention['event_id']}] · {mention['source']}") + "\n")
-            index.append("\n")
+        for topic, topic_label in _TOPIC_LABELS.items():
+            subset = [resource for resource in group if resource["category"] == topic]
+            if subset:
+                index.append(f"### {topic_label}\n\n")
+            for resource in subset:
+                index.append(_literal(resource["url"]) + "\n\n")
+                signals = resource["classification"]["signals"]
+                if signals:
+                    hints = [f"{_TOPIC_LABELS[signal['category']]} — {signal['rule']} "
+                             f"({'адрес' if signal['source'] == 'url' else 'контекст [' + signal['event_id'] + ']'})"
+                             for signal in signals]
+                    index.append(_literal("Признаки: " + "; ".join(hints)) + "\n")
+                for mention in resource["mentions"]:
+                    label = "Речь" if mention["kind"] == "speech" else "Экран (OCR)"
+                    index.append(_literal(f"{_span(mention)} · {label} · [{mention['event_id']}] · {mention['source']}") + "\n")
+                index.append("\n")
 
     speech = [event for event in events if event["kind"] == "speech" and event["text"].strip()]
     transcript = ("\n\n".join(f"[{_span(event)}]\n{event['text'].strip()}" for event in speech) + "\n"

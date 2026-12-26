@@ -1,6 +1,8 @@
-# Video2Context 2.0.0-alpha.1 — private web workspace
+# Video2Context 2.0.0-alpha.2 — private web workspace
 
 This is an experimental, single-user web service, not a publicly deployed SaaS.
+
+**Hosted interface:** [Video2Context](https://video2context.opal-vale-6407.chatgpt.site). This site is privately published, with no local processing or installation required. The server-side proxy returns an explicit unavailable state until the authorized Modal backend is deployed and configured. See [Modal operator guide](../deploy/MODAL.md). The normal user does not need to use the commands below.
 The stable desktop version remains on the main branch.
 
 ## Run on a machine with Docker and Docker Compose
@@ -18,7 +20,7 @@ The stable desktop version remains on the main branch.
 
 The container includes Python, Node.js 24, yt-dlp, FFmpeg, Tesseract (English, Russian, Ukrainian, Polish and Spanish) and faster-whisper. The model weights download on the first job that needs them; a persistent data volume retains models, uploads, results and the SQLite queue. The computer or server running Docker does the work, not the browser.
 
-On Windows, in a compatible browser (Edge or Chrome), use its install-app or create-shortcut option to open Video2Context in its own window. This PWA requires a running server; it does not process video offline. Native installers remain on the stable desktop release.
+Open the ordinary website in a browser. No PWA or client installation is required. Native installers remain on the stable desktop release.
 
 ## Use a remote machine
 

@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import worker from './site_proxy.mjs';
+const request=(path,init={})=>new Request('https://v2c.example'+path,init);
+let res=await worker.fetch(request('/api/session'),{});
+assert.equal(res.status,200);assert.equal((await res.json()).backend_connected,false);
+res=await worker.fetch(request('/api/jobs'),{});
+assert.equal(res.status,503);
+res=await worker.fetch(request('/api/login',{method:'POST',headers:{Origin:'https://evil.example','X-V2C':'1'}}),{V2C_BACKEND_ORIGIN:'https://backend.example'});
+assert.equal(res.status,403);
+const seen=[];
+globalThis.fetch=async (url,options)=>{
+  seen.push({url,options});
+  return new Response('{"ok":true}',{headers:{'Content-Type':'application/json','Set-Cookie':'v2c_session=token; Secure; HttpOnly; SameSite=Strict; Path=/'}});
+};
+res=await worker.fetch(request('/api/login',{method:'POST',headers:{Origin:'https://v2c.example','X-V2C':'1',Cookie:'host_cookie=secret; v2c_session=abc; other=private','Content-Type':'application/json'},body:'{}'}),{V2C_BACKEND_ORIGIN:'https://backend.example'});
+assert.equal(res.status,200);
+assert.equal(seen[0].options.headers.get('Cookie'),'v2c_session=abc');
+assert.equal(seen[0].options.headers.get('Origin'),'https://backend.example');
+assert.equal(seen[0].options.redirect,'manual');
+assert.match(res.headers.get('Set-Cookie'),/^v2c_session=token/);
+assert.equal(res.headers.get('Cache-Control'),'no-store');
+globalThis.fetch=async()=>new Response(null,{status:302,headers:{Location:'https://evil.example'}});
+res=await worker.fetch(request('/api/jobs'),{V2C_BACKEND_ORIGIN:'https://backend.example'});
+assert.equal(res.status,502);
+assert.equal(res.headers.get('Location'),null);
+console.log('Cloud proxy tests passed');

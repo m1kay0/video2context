@@ -22,6 +22,7 @@ jobs:
           python -m pip install -r requirements-web.txt
           python -m unittest -v
           node --check web/app.js
+          node deploy/test_site_proxy.mjs
       - name: Build deployment image
         run: docker build -t video2context-web:ci .
       - name: Smoke test container

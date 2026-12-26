@@ -40,6 +40,65 @@ class StudyExportsTests(unittest.TestCase):
         self.assertNotIn("password", files["resources.md"])
         self.assertIn("00:00:03.000–00:00:04.000", files["resources.md"])
 
+    def test_resource_topics_use_url_hints_and_single_link_context(self):
+        events = [
+            ev(1, "https://github.com/Foo/framer-motion"),
+            ev(2, "https://github.com/Foo/framer-motion/issues/10", "screen_text", 1000, 2000, "ocr"),
+            ev(3, "Документация: https://api.example.com/v1", start=2000, end=3000),
+            ev(4, "Для интерфейса используем https://example.com/tool", start=3000, end=4000),
+            ev(5, "https://github.com/Foo/pytest", start=4000, end=5000),
+            ev(6, "https://github.com/Foo/whisper-tools", start=5000, end=6000),
+            ev(7, "https://github.com/Foo/postgres-client", start=6000, end=7000),
+            ev(8, "https://example.com/course", start=7000, end=8000),
+        ]
+        result = dict(events=events)
+        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+            files = render(result)
+        idx = {item["url"]: item for item in json.loads(files["resources.json"])["resources"]}
+        expected = {
+            "https://github.com/foo/framer-motion": "animation",
+            "https://api.example.com/v1": "api",
+            "https://example.com/tool": "ui",
+            "https://github.com/foo/pytest": "devtools",
+            "https://github.com/foo/whisper-tools": "ai",
+            "https://github.com/foo/postgres-client": "data",
+            "https://example.com/course": "learning",
+        }
+        self.assertEqual({url: item["category"] for url, item in idx.items()}, expected)
+        self.assertEqual(len(idx["https://github.com/foo/framer-motion"]["mentions"]), 2)
+        context = idx["https://example.com/tool"]["classification"]
+        self.assertEqual(context["method"], "keyword_heuristic_v1")
+        self.assertFalse(context["verified"])
+        self.assertEqual(context["signals"], [
+            {"category": "ui", "rule": "интерфейс / інтерфейс", "source": "single_link_context", "event_id": "4"}])
+        self.assertEqual(set(idx["https://api.example.com/v1"]["classification"]["candidates"]), {"api", "learning"})
+        self.assertIn("### Анимация и графика", files["resources.md"])
+        self.assertIn("### Интерфейсы и фронтенд", files["resources.md"])
+        self.assertIn("неподтверждённая эвристика", files["resources.md"])
+        self.assertEqual(files, render(result))
+
+    def test_resource_topics_do_not_guess_conflicts_or_leak_query_tokens(self):
+        events = [
+            ev(1, "https://github.com/ui/neutral?token=animation"),
+            ev(2, "https://plain.ai/chain", start=1000, end=2000),
+            ev(3, "https://github.com/Foo/ui-animation", start=2000, end=3000),
+            ev(4, "Для анимации https://example.com/x и API https://example.com/y", start=3000, end=4000),
+            ev(5, "Анимация: https://example.com/z", start=4000, end=5000),
+            ev(6, "API: https://example.com/z", start=5000, end=6000),
+        ]
+        files = render(dict(events=events))
+        idx = {item["url"]: item for item in json.loads(files["resources.json"])["resources"]}
+        for url in ("https://github.com/ui/neutral", "https://plain.ai/chain",
+                    "https://example.com/x", "https://example.com/y"):
+            self.assertEqual(idx[url]["category"], "uncategorized")
+            self.assertEqual(idx[url]["classification"]["signals"], [])
+        self.assertEqual(idx["https://github.com/foo/ui-animation"]["category"], "ambiguous")
+        self.assertEqual(idx["https://example.com/z"]["category"], "ambiguous")
+        self.assertEqual(set(idx["https://example.com/z"]["classification"]["candidates"]), {"animation", "api"})
+        self.assertNotIn("token=animation", files["resources.json"])
+        self.assertIn("### Неоднозначная тема", files["resources.md"])
+        self.assertIn("### Без категории", files["resources.md"])
+
     def test_notes_are_literal_and_transcript_is_complete(self):
         a = "Use 10 units.\n\n![danger](https://example.com/image.png)"
         b = "Do not use 10 units; use 20 instead."
