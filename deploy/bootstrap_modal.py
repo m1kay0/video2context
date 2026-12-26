@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import pathlib
+import re
 import secrets
 import subprocess
 import tempfile
@@ -14,10 +15,17 @@ ORIGIN = "https://m1kay0--video2context-cloud-web.modal.run"
 
 def main():
     a, b = os.environ.get("MODAL_TOKEN_ID", ""), os.environ.get("MODAL_TOKEN_SECRET", "")
+    a, b = a.strip(), b.strip()
+    # Accept dashboard formatting, including a copied CLI setup command.
+    combined = a + " " + b
+    id_match = re.search(r"\bak-[A-Za-z0-9_-]+", combined)
+    secret_match = re.search(r"\bas-[A-Za-z0-9_-]+", combined)
+    if id_match and secret_match:
+        a, b = id_match.group(), secret_match.group()
     if a.startswith("as-") and b.startswith("ak-"):
         a, b = b, a
-    if not a.startswith("ak-") or not b.startswith("as-"):
-        raise SystemExit("Modal credential names/values do not match token ID and token secret formats.")
+    if not a or not b:
+        raise SystemExit("Missing Modal deployment credentials.")
     os.environ.update(MODAL_TOKEN_ID=a, MODAL_TOKEN_SECRET=b)
     password = secrets.token_urlsafe(32)
     print("::add-mask::" + password, flush=True)
