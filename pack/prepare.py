@@ -19,6 +19,10 @@ with tempfile.TemporaryDirectory(dir="work") as tmp:
         with zipfile.ZipFile(wheel) as z:
             folder, = [name.split("/")[0] for name in z.namelist() if name.endswith(".dist-info/WHEEL")]
             packages.append(folder)
+    required=set(Path("pack/packages.txt").read_text().split())
+    expected={p for p in required if p.startswith(("yt_dlp-","yt_dlp_ejs-"))}
+    if len(expected)!=2 or not expected.issubset(packages):
+        raise SystemExit("yt-dlp or EJS differs from pack/packages.txt")
     Path("pack/packages.txt").write_text("\n".join(sorted(packages)) + "\n", encoding="utf-8")
     archive = wheels / "python.zip"
     with zipfile.ZipFile(archive, "w") as out:

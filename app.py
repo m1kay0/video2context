@@ -14,7 +14,9 @@ TOKEN=secrets.token_urlsafe(32)
 leases={}
 studio_clients={}
 lease_lock=threading.Lock()
+from diagnostics import clean
 def trace(event,exc=None):
+    event=clean(event)
     # Never log exception strings: URLs, captions or paths may occur in them.
     kind=' '+type(exc).__name__ if exc is not None else ''
     try:
@@ -68,7 +70,10 @@ def dispatch(op,p):
         return True
     if op=='check':
         ocr=ROOT/'Ocr.exe'
-        return {k:find_spec(k) is not None for k in ['av','PIL','faster_whisper','yt_dlp','numpy']} | {'Windows OCR':ocr.exists(),'tesseract':bool(shutil.which('tesseract') or Path('C:/Program Files/Tesseract-OCR/tesseract.exe').exists()),'ollama':bool(shutil.which('ollama')),'ffmpeg':bool(shutil.which('ffmpeg')),'home':str(HOME),'js_runtime':bool(__import__('media')._js_runtimes()),'tiktok_session_file':(HOME/'tiktok.cookies.txt').is_file()}
+        from media import download_versions,component_problem
+        versions=download_versions()
+        issue=component_problem(versions)
+        return {k:find_spec(k) is not None for k in ['av','PIL','faster_whisper','yt_dlp','numpy']} | {'Windows OCR':ocr.exists(),'tesseract':bool(shutil.which('tesseract') or Path('C:/Program Files/Tesseract-OCR/tesseract.exe').exists()),'ollama':bool(shutil.which('ollama')),'ffmpeg':bool(shutil.which('ffmpeg')),'home':str(HOME),'js_runtime':bool(__import__('media')._js_runtimes()),'versions':versions,'component_issue':issue}
     if op=='pick':return pick()
     if op=='run':
         s=p['source'].strip().strip('"')
@@ -162,7 +167,15 @@ class Handler(BaseHTTPRequestHandler):
                 if ext not in SUFFIXES or not 0<n<shutil.disk_usage(HOME).free-104857600:raise ValueError('Проверьте формат и свободное место.')
                 path=HOME/'imports'/(secrets.token_hex(10)+ext)
                 path.parent.mkdir(exist_ok=True)
+                if ext=='.txt':
+                    prefix=self.rfile.read(min(1024,n))
+                    if not prefix or b'netscape http cookie file' in prefix.lower():
+                        raise ValueError('Файл сессии нельзя загружать как текст.')
+                    n-=len(prefix)
+                else:
+                    prefix=b''
                 with path.open('xb') as f:
+                    f.write(prefix)
                     while n:
                         chunk=self.rfile.read(min(n,1048576))
                         if not chunk:raise ValueError('Загрузка прервана')
@@ -170,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(str(path))
             if n>10000000:raise ValueError('Слишком большой запрос')
             self.reply(dispatch(op,json.loads(self.rfile.read(n))))
-        except Exception as e:self.reply({'error':str(e)},code=400)
+        except Exception as e:self.reply({'error':clean(str(e))},code=400)
 
 def launch(url):
     chrome=Path(os.environ.get('ProgramFiles','C:/Program Files'))/'Google/Chrome/Application/chrome.exe'

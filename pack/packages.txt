@@ -31,5 +31,5 @@ truststore-0.10.5.dist-info
 typing_extensions-4.16.0.dist-info
 urllib3-2.8.1.dist-info
 websockets-17.4.dist-info
-yt_dlp_ejs-0.8.0.dist-info
-yt_dlp-2026.6.9.dist-info
+yt_dlp_ejs-0.9.0.dist-info
+yt_dlp-2026.12.12.dist-info

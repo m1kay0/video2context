@@ -10,8 +10,8 @@
 <div class="field"><i data-i="link"></i><input aria-label="Источник" id="src" placeholder="Ссылка YouTube, TikTok или Instagram Reels" autocomplete="off" required><button type="button" id="pick"><i data-i="folder"></i>Выбрать файл</button></div>
 <div class="sources"><small id="hint">Публичная ссылка или локальный файл (видео, аудио, SRT / VTT / TXT)</small><button type="button" id="pasteText">Вставить расшифровку</button></div>
 <label class="check" id="capsrow" hidden><input type="checkbox" id="capsOnly">Субтитры YouTube · без скачивания видео и запуска Whisper</label>
-<label class="check" id="tikrow" hidden><input type="checkbox" id="tikSession">Использовать мою локальную сессию TikTok</label>
-<small id="tikHelp" hidden>Войдите в TikTok в своём браузере. Поместите разрешённый файл cookies в формате Netscape (только TikTok) как tiktok.cookies.txt в папку данных Video2Context. Не отправляйте его никому. Используйте полную ссылку.</small>
+<label class="check" id="tikrow" hidden><input type="checkbox" id="tikSession"><span id="sessionLabel"></span></label>
+<small id="tikHelp" hidden></small>
 <h3 id="modeTitle">Режим обработки</h3>
 <div id="modes">
 <label><input name="mode" value="speech" type="radio"><i data-i="mic"></i><strong>Речь</strong><span>Расшифровка с таймкодами</span></label>

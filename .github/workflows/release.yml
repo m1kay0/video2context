@@ -1,4 +1,4 @@
-name: Publish Video2Context 1.1.1
+name: Publish Video2Context 1.1.2
 on:
   push:
     branches: [main]
@@ -7,7 +7,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: video2context-release-1.1.1
+  group: video2context-release-1.1.2
   cancel-in-progress: false
 jobs:
   publish:
@@ -39,6 +39,19 @@ jobs:
           Move-Item "work/node-$v-win-x64" work/node
       - name: Build Windows executable
         run: .\Build.cmd
+      - name: Inspect previous public release for comparison
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.1.1 --repo $env:GITHUB_REPOSITORY --pattern Video2Context-1.1.1.exe --pattern SHA256SUMS.txt --dir work/previous
+          if ($LASTEXITCODE -ne 0) { throw 'Previous binary not available' }
+          $exe = 'work/previous/Video2Context-1.1.1.exe'
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+          if ($hash -ne ((Get-Content work/previous/SHA256SUMS.txt -Raw) -split '\s+')[0]) { throw 'Checksum mismatch' }
+          .\pack\inspect.ps1 -Exe $exe
+      - name: Verify the embedded runtime and manifest
+        run: .\pack\inspect.ps1 -Exe .\outputs\Video2Context-1.1.2.exe -Verify
       - name: Run unit tests
         run: .\.venv-build\Scripts\python.exe -m unittest -v
         env:
@@ -47,15 +60,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $version = '1.1.1'
+          $version = '1.1.2'
           $tag = "v$version"
           $exe = "outputs/Video2Context-$version.exe"
           if (!(Test-Path $exe)) { throw "Missing release executable" }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  Video2Context-$version.exe" | Set-Content outputs/SHA256SUMS.txt -Encoding ascii
           $body = Get-Content CHANGELOG.md -Raw -Encoding utf8
-          $match = [regex]::Match($body, '(?ms)^## 1\.1\.1[^\r\n]*\r?\n(.*?)(?=^## |\z)')
-          if (!$match.Success) { throw 'Missing 1.1.1 release notes' }
+          $match = [regex]::Match($body, '(?ms)^## 1\.1\.2[^\r\n]*\r?\n(.*?)(?=^## |\z)')
+          if (!$match.Success) { throw 'Missing 1.1.2 release notes' }
           $match.Groups[1].Value.Trim() | Set-Content work/notes.md -Encoding utf8
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists; refusing to overwrite" }

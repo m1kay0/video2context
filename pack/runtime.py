@@ -21,6 +21,6 @@ with zipfile.ZipFile('work/runtime.zip','w',zipfile.ZIP_DEFLATED,compresslevel=2
                 if name.endswith('/'):continue
                 if '..' in name.split('/') or '\\' in name or ':' in name or name.startswith('/'):raise ValueError(name)
                 out.writestr('Lib/site-packages/'+name,z.read(name))
-    assert seen==want,want-seen
+    if seen!=want: raise RuntimeError(f"Missing wheel metadata: {want-seen}")
 print('Packaged',len(seen),'wheels')
 

@@ -64,7 +64,10 @@ api('prefs').then(o=>{$('theme').value=o.theme||'dark';$('motion').checked=!!o.m
 for(const id of ['theme','motion'])$(id).onchange=()=>{theme();return api('prefs',{theme:$('theme').value,motion:$('motion').checked})};
 theme();matchMedia('(prefers-color-scheme: dark)').onchange=theme;
 $('settings').onclick=$('local').onclick=async()=>{
- const checks=await api('check');$('checks').replaceChildren();for(const [k,v] of Object.entries(checks))node($('checks'),'p',k==='home'?'Данные · '+v:k+'   ·   '+(v?'обнаружен':'не найден'));$('prefs').showModal()
+ const checks=await api('check');$('checks').replaceChildren();for(const [k,v] of Object.entries(checks.versions))node($('checks'),'p',k+' · '+(v||'не установлен'));
+ if(checks.component_issue)node($('checks'),'p',checks.component_issue+' · Обновите Video2Context или компоненты JavaScript.');
+ delete checks.versions;delete checks.component_issue;
+ for(const [k,v] of Object.entries(checks))node($('checks'),'p',k==='home'?'Данные · '+v:k+'   ·   '+(v?'обнаружен':'не найден'));$('prefs').showModal()
 };
 $('menu').onclick=()=>document.body.classList.toggle('open');
 document.querySelector('main').addEventListener('click',e=>{if(e.target.id!=='menu')document.body.classList.remove('open')});
@@ -96,6 +99,7 @@ document.ondragover=e=>{e.preventDefault();document.body.classList.add('drop')};
 document.ondragleave=()=>document.body.classList.remove('drop');
 document.ondrop=async e=>{
  e.preventDefault();document.body.classList.remove('drop');const file=e.dataTransfer.files[0];if(!file)return;
+ if(/cookies\.txt$/i.test(file.name))return note('Файл сессии','Не импортируйте cookies как текст. Используйте настройку сессии для ссылки.');
  if(!await note('Добавить файл?',file.name+' · Копия останется в локальной папке imports. Чтобы работать с оригиналом, нажмите «Выбрать файл».','Добавить'))return;
  home();txt('hint','Копирование…');try{$('src').value=await api('upload',{},file);sourceChanged();txt('hint',file.name)}catch(err){txt('hint','Проверьте файл');throw err}
 };
@@ -111,8 +115,13 @@ function sourceChanged(){
  const source=$('src').value.trim(),platform=onlineSource(source);
  const sub=!platform&&/\.(srt|vtt|txt)$/i.test(source);
  $('capsrow').hidden=platform!=='YouTube';
- $('tikrow').hidden=$('tikHelp').hidden=platform!=='TikTok';
- if(platform!=='TikTok')$('tikSession').checked=false;
+ const site=sessionSite(platform);
+ $('tikrow').hidden=$('tikHelp').hidden=!site;
+ if($('tikSession').dataset.source!==source){
+  $('tikSession').checked=false;$('capsOnly').checked=false;$('tikSession').dataset.source=source
+ }
+ txt('sessionLabel','Использовать мою сессию '+platform+' для этого задания');
+ txt('tikHelp','Файл '+site+'.cookies.txt (Netscape) в папке данных из настроек открывает доступ к аккаунту. Не передавайте его. Удалите после работы. Доступ не гарантирован.'+(site==='tiktok'?' Нужна полная ссылка.':''));
  const only=!$('capsrow').hidden&&$('capsOnly').checked;
  $('dlrow').hidden=!source||sub||only;
  $('modeTitle').hidden=$('modes').hidden=sub||only;
@@ -125,16 +134,15 @@ $('create').onsubmit=async e=>{
  const options={mode:sub?'speech':new FormData(e.target).get('mode'),language:$('lang').value,ocr_lang:$('ocr').value,model:$('model').value,device:$('device').value,vision:$('vision').checked,start_ms:+$('start').value*1000,end_ms:+$('end').value*1000};
  if(options.end_ms&&options.end_ms<=options.start_ms)return note('Проверьте интервал','Конец должен быть позже начала.');
  if(!$('capsrow').hidden&&$('capsOnly').checked){
-  options.captions_only=true;options.mode='speech';options.vision=false;
+  options.captions_only=true;
  }else if(!sub){
  const ck=await api('check');
  if(!ck.av&&!/\.wav$/i.test(source))return note('Нужны компоненты для видео','Запустите Install.cmd из папки приложения. Субтитры SRT и VTT уже можно обрабатывать.');
  options.allow_download=$('dl').checked;
- if(onlineSource(source)==='TikTok'&&$('tikSession').checked){
-  if(!ck.tiktok_session_file)return note('Нет локальной сессии TikTok','Поместите tiktok.cookies.txt в '+ck.home+' и повторите. Храните файл только у себя.');
-  options.tiktok_session=true;
  }
- }
+ const site=sessionSite(onlineSource(source));
+ if(site&&$('tikSession').checked)options[site+'_session']=true;
+ $('tikSession').checked=false;
  $('run').disabled=true;
  try{
   const id=await api('run',{source,options,request_id:crypto.randomUUID()});
@@ -144,31 +152,48 @@ $('create').onsubmit=async e=>{
 async function openJob(id){
  current=id;data=null;lastList='';selected=-1;page('status','Обработка');txt('status','Подготовка…');await status(jobs.find(j=>j.id===id))
 }
+function sessionSite(platform){
+ return ({YouTube:'youtube',TikTok:'tiktok','Instagram Reels':'instagram'})[platform]||''
+}
+function failureView(j){
+ const d=j.detail||{},o=j.options||{},actions=d.actions||[];
+ return {text:d.code?'['+d.code+'] '+d.message+' '+(d.suggested_action||d.hint||''):j.error||'',
+  retry:d.retryable!==false,label:d.code==='rate_limited'?'Повторить позже':'Повторить',
+  session:actions.includes('session'),captions:actions.includes('captions')&&!o.captions_only,mode:o.mode||'balanced'}
+}
+function restoreForm(j,path,captions=false){
+ const o=j.options||{};
+ home();$('src').value=path;sourceChanged();
+ $('tikSession').checked=false;
+ $('capsOnly').checked=!$('capsrow').hidden&&captions;
+ for(const input of document.querySelectorAll('input[name="mode"]'))input.checked=input.value===failureView(j).mode;
+ for(const [id,key] of Object.entries({lang:'language',ocr:'ocr_lang',device:'device',model:'model'}))if(o[key])$(id).value=o[key];
+ $('start').value=(o.start_ms||0)/1000;$('end').value=(o.end_ms||0)/1000;
+ $('vision').checked=!!o.vision;$('dl').checked=!!o.allow_download;sourceChanged()
+}
 async function status(j){
  if(!j||data||current!==j.id)return;
  if(['partial','completed'].includes(j.state)){
  const r=await api('result',{id:j.id});if(current!==j.id)return;data=r;$('subset').checked=false;review();return
  }
  const box=$('status');box.replaceChildren();txt('crumb',states[j.state]);
- const denied=/\b403\b|forbidden/i.test(j.error||'');
- const platform=onlineSource(j.source||''),online=!!platform;
+ const view=failureView(j);
  box.dataset.state=j.state;
- node(box,'h2',denied?'Сервер отклонил загрузку':states[j.state]);
+ node(box,'h2',states[j.state]);
  node(box,'p',j.title).className='jobTitle';
  if(['queued','running','cancelling'].includes(j.state)){
  node(box,'p',(stages[j.stage]||j.stage||'Подготовка')+(j.total?' · '+j.completed+' / '+j.total:''));
  let pr=node(box,'progress','');if(j.total){pr.max=j.total;pr.value=j.completed}
  node(box,'button','Отменить',()=>api('cancel',{id:j.id}))
  }else{
-  if(denied||online&&j.state==='failed'){
-   node(box,'p',(denied?'Ошибка 403. ':'')+(online?'Проверьте доступность ролика в браузере. Для TikTok можно включить локальную сессию; если платформа не предоставляет медиадорожки, используйте локальный файл, который вы вправе обработать. ':'')+'Можно также выбрать субтитры SRT, VTT, TXT или вставить расшифровку с таймкодами.');
-   if(j.error){const more=node(box,'details','');node(more,'summary','Технические подробности');node(more,'p',j.error)}
-  }else if(j.error)node(box,'p',j.error);
+  if(view.text)node(box,'p',view.text);
   const controls=node(box,'div','');controls.className='jobActions';
-  node(controls,'button','Повторить',async e=>{const b=e.currentTarget;b.disabled=true;try{await openJob(await api('retry',{id:j.id}))}finally{b.disabled=false}}).className='primary';
-  node(controls,'button','Видео или субтитры…',async()=>{const path=await api('pick');if(path){home();$('src').value=path;sourceChanged()}});
+  if(view.session)node(controls,'button','Своя сессия…',()=>{restoreForm(j,j.source,j.options.captions_only);$('tikSession').focus()});
+  if(view.captions)node(controls,'button','Только субтитры…',()=>restoreForm(j,j.source,true));
+  if(view.retry)node(controls,'button',view.label,async e=>{const b=e.currentTarget;b.disabled=true;try{await openJob(await api('retry',{id:j.id}))}finally{b.disabled=false}}).className='primary';
+  node(controls,'button','Видео или субтитры…',async()=>{const path=await api('pick');if(path)restoreForm(j,path)});
   node(controls,'button','Вставить расшифровку',pasteCaptions);
-  node(controls,'button','Изменить источник',()=>{home();$('src').value=j.source||'';sourceChanged();$('src').select()})
+  node(controls,'button','Изменить источник',()=>{restoreForm(j,j.source||'',j.options?.captions_only);$('src').select()})
  }
 }
 // The list read doubles as a heartbeat. Resume immediately after browser suspension.

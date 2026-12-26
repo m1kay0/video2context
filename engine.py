@@ -14,8 +14,10 @@ import threading
 import time
 import uuid
 
+from diagnostics import clean, sanitize_result, validate_sessions, MediaDownloadError
+
 DEFAULTS = dict(mode="balanced", language="auto", model="base", device="auto",
-                start_ms=0, end_ms=0, ocr_lang="ru", vision=False, allow_download=False, tiktok_session=False)
+                start_ms=0, end_ms=0, ocr_lang="ru", vision=False, allow_download=False, tiktok_session=False, youtube_session=False, instagram_session=False, captions_only=False)
 CHOICES = dict(mode=("speech", "balanced", "detail"),
                language=("auto", "ru", "en", "uk", "pl", "es"),
                model=("tiny", "base", "small"), device=("auto", "cpu", "cuda"))
@@ -51,7 +53,7 @@ def validate(events, final=True):
 
 
 def versions():
-    info = {"engine": "1.1.1", "python": platform.python_version()}
+    info = {"engine": "1.1.2", "python": platform.python_version()}
     for package in ("Pillow", "faster-whisper", "ctranslate2", "opencv-python-headless", "opencv-python",
                     "yt-dlp", "easyocr", "numpy", "av", "rapidocr-onnxruntime", "onnxruntime"):
         try:
@@ -65,9 +67,12 @@ def versions():
 
 
 def failure(exc, stage):
+    stage=clean(stage)
+    if isinstance(exc, MediaDownloadError):
+        return exc.detail(stage)
     if isinstance(exc, WorkerError):
-        return {'stage': stage, **exc.detail}
-    msg = str(exc)[:800] or type(exc).__name__
+        return {'stage': stage, **clean(exc.detail)}
+    msg = clean(str(exc))[:800] or type(exc).__name__
     if isinstance(exc, FileNotFoundError):
         code, hint = "missing", "Проверьте путь к файлу и наличие компонентов."
     elif isinstance(exc, MemoryError) or "out of memory" in msg.lower():
@@ -80,7 +85,7 @@ def failure(exc, stage):
         code, hint = "module", "Проверьте установку зависимостей."
     else:
         code, hint = "analysis", "Проверьте источник и параметры анализа."
-    return dict(code=code, stage=stage, message=msg, retryable=True, suggested_action=hint)
+    return dict(code=code, stage=stage, message=msg, retryable=False, hint=hint, suggested_action=hint)
 
 
 class WorkerError(Exception):
@@ -143,7 +148,7 @@ def _child(pipe, source, folder, opts, analyzer):
         now = time.monotonic()
         if stage != name or now - emitted >= .1 or total == done:
             emitted, stage = now, name
-            send("progress", name, done, total)
+            send("progress", clean(name), done, total)
 
     def checkpoint(name, events):
         send("checkpoint", name, events)
@@ -157,7 +162,7 @@ def _child(pipe, source, folder, opts, analyzer):
             from media import analyze as analyzer
         data = analyzer(source, folder, dict(opts, _checkpoint=checkpoint), progress, cancelled)
         data["video_path"] = str(data.get("video_path") or "")
-        send("result", data)
+        send("result", sanitize_result(data))
     except (BrokenPipeError, EOFError):
         pass
     except Exception as exc:
@@ -301,8 +306,11 @@ class Engine:
                 raise ValueError("Укажите ссылку на один публичный ролик YouTube, TikTok или Instagram Reels.")
             platform,source,_=parsed
         opts = {**DEFAULTS, **(options or {})}
-        if not isinstance(opts["tiktok_session"], bool) or (opts["tiktok_session"] and platform!="TikTok"):
-            raise ValueError("Локальная сессия предназначена только для TikTok.")
+        validate_sessions(opts,platform)
+        if source.lower().endswith("cookies.txt") and not platform:
+            raise ValueError("Файл сессии нельзя открывать как расшифровку.")
+        if (self.analyzer is None and set(opts)-set(DEFAULTS)-{"vision_model","refresh"}) or type(opts["captions_only"]) is not bool:
+            raise ValueError("Недопустимые параметры обработки.")
         if opts.get("captions_only") and platform!="YouTube":
             raise ValueError("Режим «Субтитры YouTube» работает только со ссылками YouTube.")
         for k, allowed in CHOICES.items():
@@ -310,6 +318,8 @@ class Engine:
                 raise ValueError(f"Недопустимое значение {k}")
         if opts["start_ms"] < 0 or (opts["end_ms"] and opts["end_ms"] <= opts["start_ms"]):
             raise ValueError("Проверьте начало и конец интервала")
+        if clean(opts)!=opts or clean(request_id)!=request_id:
+            raise ValueError("Недопустимые параметры задания.")
         value = encode(opts)
         with self.cv:
             existing = self.db.execute("SELECT id,source,options FROM jobs WHERE request_id=?",
@@ -327,8 +337,8 @@ class Engine:
 
     def list(self):
         with self.cv:
-            return [dict(row) for row in self.db.execute(
-                """SELECT id,source,title,state,stage,completed,total,seq,attempt,error
+            return [self._public(dict(row)) for row in self.db.execute(
+                """SELECT id,source,title,state,stage,completed,total,seq,attempt,error,detail,options
                    FROM jobs ORDER BY rowid DESC""")]
 
     def get(self, job):
@@ -336,9 +346,14 @@ class Engine:
             row = dict(self._row(job))
             for key in ("raw", "edits"):
                 del row[key]
-            row["options"] = json.loads(row["options"])
-            row["detail"] = json.loads(row["detail"]) if row["detail"] else None
-            return row
+            return self._public(row)
+
+    @staticmethod
+    def _public(row):
+        row["options"] = clean(json.loads(row["options"]))
+        row["detail"] = clean(json.loads(row["detail"])) if row["detail"] else None
+        row["stage"]=clean(row["stage"])
+        return sanitize_result(row)
 
     def result(self, job, original=False):
         with self.cv:
@@ -349,7 +364,7 @@ class Engine:
             if not original and row["edits"]:
                 data["events"] = json.loads(row["edits"])
                 data["edited"] = True
-            return data
+            return sanitize_result(data)
 
     def save_events(self, job, events):
         with self.cv:
@@ -447,6 +462,7 @@ class Engine:
 
         def progress(name, done, total):
             nonlocal last_write, stage, last_stage
+            name=clean(name)
             if cancelled():
                 raise InterruptedError()
             now = time.monotonic()
@@ -465,6 +481,9 @@ class Engine:
         progress("Подготовка", 0, None)
         analyzer = self.analyzer
         info = versions()
+        if "://" in source:
+            from media import download_versions
+            info.update(download_versions())
         keys, cached = {}, {}
         data = None
         def restore(record):
@@ -517,7 +536,7 @@ class Engine:
         if opts.get("captions_only") and "://" in source and not opts["start_ms"] and not opts["end_ms"]:
             from media import youtube_id
             vid=youtube_id(source)
-            if vid and not opts.get("refresh"):
+            if vid and not opts.get("refresh") and not opts.get("youtube_session"):
                 with self.cv:
                     prior=self.db.execute("""SELECT raw FROM jobs
                         WHERE state IN ('completed','partial') AND raw IS NOT NULL
@@ -546,6 +565,7 @@ class Engine:
                 if analyzer is None:
                     from media import analyze as analyzer
                 data = analyzer(source, folder, dict(settings, _checkpoint=checkpoint), progress, cancelled)
+            sanitize_result(data)
             data["events"] = validate(data["events"])
             data["video_path"] = str(data.get("video_path") or "")
             if keys and not data.get("partial") and not cancelled():

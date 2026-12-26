@@ -34,7 +34,7 @@ def _literal(s):
 
 def _source(s):
     s = str(s)
-    if s.startswith(("http://", "https://")):
+    if s.lower().startswith(("http://", "https://")):
         from media import public_video_source, youtube_id
         parsed = public_video_source(s)
         if parsed:
@@ -206,9 +206,12 @@ def render(result: dict, budget: int = 0) -> dict[str, str]:
     """Build every preview and saved document from the same immutable snapshot."""
     if type(budget) is not int or budget < 0:
         raise ValueError("Укажите целое число токенов от нуля.")
+    from diagnostics import clean, sanitize_result
+    from copy import deepcopy
+    result=sanitize_result(deepcopy(result))
     events = _events(result["events"])
     compact, mapping = _compact(events)
-    opts = result.get("options") or {}
+    opts = clean(result.get("options") or {})
     source = _source(result.get("source") or result.get("video_path", ""))
     title = result.get("title") or source
     if isinstance(title, str) and title.startswith(("http://", "https://")):
@@ -249,7 +252,7 @@ def render(result: dict, budget: int = 0) -> dict[str, str]:
         "tokenizer": ESTIMATE, "approximate": True, "full_tokens": full_n,
         "compact_tokens": compact_n, "savings_percent": round(100 * (1 - compact_n / full_n), 2)
     }
-    files["report.json"] = json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2, default=str) + "\n"
+    files["report.json"] = json.dumps(dict(clean(report),source=source), ensure_ascii=False, allow_nan=False, indent=2, default=str) + "\n"
     return files
 
 

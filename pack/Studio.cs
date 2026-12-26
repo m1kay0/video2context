@@ -16,7 +16,8 @@ class Studio : Form {
  readonly Color canvas=Color.FromArgb(23,24,27),surface=Color.FromArgb(39,41,46);
  TextBox source=new TextBox(),preview=new TextBox();
  ComboBox mode=new ComboBox(),model=new ComboBox(),language=new ComboBox(),project=new ComboBox(),format=new ComboBox();
- CheckBox download=new CheckBox(),vision=new CheckBox(),tikSession=new CheckBox();
+ CheckBox download=new CheckBox(),vision=new CheckBox(),tikSession=new CheckBox(),caps=new CheckBox();
+ string site="";
  Label status,sub;
  Button start,cancel,copy,save,open,recover;
  ProgressBar progress=new ProgressBar();
@@ -53,7 +54,7 @@ class Studio : Form {
  }
  public Studio(bool test){
   smoke=test;AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
-  Font=new Font("Segoe UI",10);Text="Video2Context   •   1.1.1";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  Font=new Font("Segoe UI",10);Text="Video2Context   •   1.1.2";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   BackColor=canvas;ForeColor=ink;StartPosition=FormStartPosition.CenterScreen;
   ClientSize=new Size(960,710);MinimumSize=new Size(780,600);AutoScroll=true;AutoScrollMinSize=new Size(950,690);
   Controls.Add(new PictureBox{Image=Icon.ToBitmap(),Location=new Point(32,19),Size=new Size(32,32),SizeMode=PictureBoxSizeMode.Zoom});
@@ -78,9 +79,17 @@ class Studio : Form {
   Combo(language,622,179,306,"Русский","English","Українська","Polski","Español");
   AddCheck(download,"Загрузить Whisper с Hugging Face, если модели нет",32,218,476,true);
   AddCheck(vision,"Описание действий через Ollama · gemma3:4b",518,218,410,false);
-  AddCheck(tikSession,"Сессия TikTok · %LOCALAPPDATA%\\Video2Context\\tiktok.cookies.txt",32,245,896,false);
-  tikSession.Visible=false;
-  source.TextChanged+=delegate{Uri u;tikSession.Visible=Uri.TryCreate(source.Text,UriKind.Absolute,out u)&&(u.Host=="tiktok.com"||u.Host.EndsWith(".tiktok.com"));if(!tikSession.Visible)tikSession.Checked=false;};
+  AddCheck(tikSession,"Своя сессия",32,245,600,false);
+  AddCheck(caps,"Только субтитры YouTube",640,245,288,false);
+  tikSession.Visible=caps.Visible=false;
+  var help=new ToolTip();
+  source.TextChanged+=delegate{
+   site=SessionSite(source.Text.Trim());tikSession.Checked=caps.Checked=false;
+   tikSession.Visible=site!="";
+   caps.Visible=site=="youtube";
+   tikSession.Text="Своя сессия · "+site+".cookies.txt · никому не передавайте файл";
+   help.SetToolTip(tikSession,Path.Combine(Launcher.home,site+".cookies.txt")+" (Netscape). Файл открывает доступ к аккаунту. Удалите после работы.");
+  };
   mode.SelectedIndexChanged+=delegate{vision.Enabled=language.Enabled=mode.SelectedIndex!=2;};
   status=LabelAt("Подготовка приложения…",32,274,720,28,10,true);
   cancel=Btn("Отменить",778,274,150);cancel.Click+=async delegate{try{await Post("cancel",new{id=selected});}catch(Exception e){Problem(e);}};
@@ -220,7 +229,7 @@ class Studio : Form {
    await Post("list",new{});
    progress.Style=ProgressBarStyle.Blocks;progress.Value=0;start.Enabled=open.Enabled=true;
    status.Text="Готово к работе";Launcher.Log("Native window ready");timer.Start();await Poll();
-  }catch(Exception e){Launcher.Log("Startup "+e.GetType().Name+" "+e.Message);Disconnected("Не удалось запустить обработчик.");}
+  }catch(Exception e){Launcher.Log("Startup "+e.GetType().Name);Disconnected("Не удалось запустить обработчик.");}
   finally{booting=false;}
  }
  async Task<object> Post(string op,object body){
@@ -239,12 +248,24 @@ class Studio : Form {
    }
   }
  }
+ static string SessionSite(string source){
+  Uri u;if(!Uri.TryCreate(source,UriKind.Absolute,out u))return "";
+  if(u.Host=="youtu.be")return "youtube";
+  foreach(var name in new[]{"youtube","instagram","tiktok"})
+   if(u.Host==name+".com"||u.Host.EndsWith("."+name+".com",StringComparison.OrdinalIgnoreCase))return name;
+  return "";
+ }
+ internal static string FailureText(Row d){
+  return "["+d["code"]+"] "+d["message"]+Environment.NewLine+d["suggested_action"]+
+         ((bool)d["retryable"]?Environment.NewLine+"Повторить позже можно кнопкой «Обработать».":"");
+ }
  async Task Submit(){
   if(!start.Enabled||submitting||url==null)return;
   if(String.IsNullOrWhiteSpace(source.Text)){source.Focus();status.Text="Вставьте ссылку или выберите файл.";return;}
   submitting=true;start.Enabled=false;
   try{
-   var options=new{mode=new[]{"balanced","detail","speech"}[mode.SelectedIndex],model=new[]{"base","tiny","small"}[model.SelectedIndex],ocr_lang=new[]{"ru","en","uk","pl","es"}[language.SelectedIndex],device="auto",allow_download=download.Checked,vision=vision.Checked&&vision.Enabled,tiktok_session=tikSession.Visible&&tikSession.Checked};
+   var options=new{mode=new[]{"balanced","detail","speech"}[mode.SelectedIndex],model=new[]{"base","tiny","small"}[model.SelectedIndex],ocr_lang=new[]{"ru","en","uk","pl","es"}[language.SelectedIndex],device="auto",allow_download=download.Checked,vision=vision.Checked&&vision.Enabled,captions_only=site=="youtube"&&caps.Checked,tiktok_session=site=="tiktok"&&tikSession.Checked,youtube_session=site=="youtube"&&tikSession.Checked,instagram_session=site=="instagram"&&tikSession.Checked};
+   tikSession.Checked=false;
    selected=(string)await Post("run",new{source=source.Text.Trim(),options=options,request_id=Guid.NewGuid().ToString("N")});loaded="";Clear();status.Text="Задание добавлено";status.ForeColor=ink;
   }catch(Exception e){Problem(e);}finally{submitting=false;start.Enabled=url!=null;}
   await Poll();
@@ -293,9 +314,16 @@ class Studio : Form {
    }else{
     Clear();progress.Value=0;status.ForeColor=Color.LightSalmon;
     status.Text=state=="cancelled"?"Задача отменена":state=="interrupted"?"Обработка была прервана":"Не удалось обработать источник";
-    preview.Text=Convert.ToString(row["error"]);
-    Uri failedUri;var online=Uri.TryCreate(Convert.ToString(row["source"]),UriKind.Absolute,out failedUri)&&(failedUri.Scheme=="http"||failedUri.Scheme=="https");
-    sub.Text=state=="failed"&&online?"Проверьте доступ в браузере; TikTok поддерживает локальную сессию.":"Исправьте источник и нажмите «Обработать»";
+    Row detail=row.ContainsKey("detail")?row["detail"] as Row:null;
+    preview.Text=detail==null?Convert.ToString(row["error"]):FailureText(detail);
+    sub.Text=detail!=null&&(bool)detail["retryable"]?"Повторите позже":"Проверьте параметры или выберите локальный файл";
+    if(state=="failed"&&row.ContainsKey("options")){
+     Row options=(Row)row["options"];
+     source.Text=Convert.ToString(row["source"]);
+     tikSession.Checked=false;
+     caps.Checked=site=="youtube"&&options.ContainsKey("captions_only")&&(bool)options["captions_only"];
+     mode.SelectedIndex=Array.IndexOf(new[]{"balanced","detail","speech"},Convert.ToString(options["mode"]));
+    }
    }
    loaded=id;
   }catch(Exception e){Problem(e);if(++failures>=3)Disconnected("Обработчик не отвечает.");}
@@ -332,7 +360,7 @@ class Studio : Form {
    if(!recover.Visible)throw new Exception("recovery control");
    await Boot();if(url==null)throw new Exception("restart");
    Launcher.Log("SELFTEST OK: server recovery");
-  }catch(Exception e){Launcher.Log("SELFTEST FAIL "+e.Message);outcome=2;}
+  }catch(Exception e){Launcher.Log("SELFTEST FAIL "+e.GetType().Name);outcome=2;}
   finally{Close();}
  }
 }

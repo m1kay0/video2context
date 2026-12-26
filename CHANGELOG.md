@@ -4,6 +4,14 @@ Each tagged release has a dated entry here and matching patch notes on GitHub Re
 
 ## Unreleased
 
+## 1.1.2 — 2026-12-26
+
+- Distinguish bot checks, access restrictions, missing formats, HTTP 403, rate limits and connection failures across desktop, browser and CLI.
+- Add opt-in site-specific session files for YouTube and Instagram alongside TikTok. YouTube captions remain a separate explicit choice.
+- Keep the selected analysis mode after a failure. Retry only temporary network errors and throttling, respecting Retry-After.
+- Redact sensitive diagnostic data and check the embedded Python, Node.js, yt-dlp and EJS versions during release builds.
+- Platform availability still varies. No login or anti-bot bypass is included.
+
 ## 1.1.1 — 2026-12-26
 
 - Update yt-dlp to 2026.12.12 and include Node.js 24 with the official Windows build for supported YouTube JavaScript processing.

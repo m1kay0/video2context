@@ -4,7 +4,7 @@
 
 **[Download the latest verified Windows x64 release](https://github.com/m1kay0/video2context/releases/latest)** · [Patch notes](CHANGELOG.md) · [Run from source](#run-from-source)
 
-Source version: **1.1.1**. The download page lists the most recently published binary and SHA-256 checksum.
+Source version: **1.1.2**. The download page lists the most recently published binary and SHA-256 checksum.
 
 ![Video2Context desktop workspace with source controls and document preview](docs/images/video2context.png)
 
@@ -59,7 +59,7 @@ Use a clean Python 3.12 x64 installation on PATH, .NET Framework 4.x with its C#
 ```powershell
 .\Build.cmd
 .\.venv-build\Scripts\python.exe -m unittest -v
-Start-Process .\outputs\Video2Context-1.1.1.exe -ArgumentList '--selftest' -Wait -PassThru
+Start-Process .\outputs\Video2Context-1.1.2.exe -ArgumentList '--selftest' -Wait -PassThru
 ```
 
 ## Roadmap
@@ -73,8 +73,22 @@ Start-Process .\outputs\Video2Context-1.1.1.exe -ArgumentList '--selftest' -Wait
 
 [Report a bug](https://github.com/m1kay0/video2context/issues/new) with your Windows version, app version, input format, expected result and the exact error. Remove personal paths, private URLs and transcripts. Track changes in the [changelog](CHANGELOG.md).
 
-### Online media access (1.1.1)
+## Online access and session safety
 
-Full analysis requires real media streams. HTTP 403 or missing formats now fail the job instead of silently substituting captions. Captions remain a separate opt-in mode. The official Windows release includes a Node.js 24 runtime and updated yt-dlp. Source installations need a supported local JavaScript runtime.
+Only use public videos you have permission to process. The default request uses no personal session. Video2Context never reads browser profiles. If YouTube asks you to confirm you are human, complete that step yourself on the official site. The app cannot solve a CAPTCHA or bypass DRM, login, membership, age or regional restrictions.
 
-For TikTok, sign in with your own account in your browser. If you have an authorized, site-specific Netscape-format cookie file, place it in `%LOCALAPPDATA%\Video2Context\tiktok.cookies.txt` (or your configured V2C_HOME), and enable **Сессия TikTok** for a full video URL. This file is sensitive: keep it local, do not share or commit it, and delete it when no longer needed. Only TikTok-domain cookies are loaded into memory, never saved to job outputs. This does not bypass platform restrictions or guarantee access. If the platform denies media, select a local video you are authorized to process.
+Where the site's rules permit it, sign in with your own account. Use a trusted local browser export tool restricted to the current site and select Netscape HTTP Cookie File format. Avoid full-profile exports and online converters. Exporting a session can violate platform rules or expose your account. If in doubt, use a local recording.
+
+Save the file under `%LOCALAPPDATA%\Video2Context` or your configured data directory (`V2C_HOME` or CLI `--home`). Select the session checkbox for that source before submitting.
+
+| Source | Local file | CLI flag |
+| --- | --- | --- |
+| YouTube | `youtube.cookies.txt` | `--youtube-session` |
+| TikTok (full video URL) | `tiktok.cookies.txt` | `--tiktok-session` |
+| Instagram Reels | `instagram.cookies.txt` | `--instagram-session` |
+
+Treat these files like passwords. Keep them out of cloud sync, logs, support tickets and Git. The app reads up to 1 MiB, imports matching unexpired site cookies into memory for HTTPS and leaves your original file untouched. A manual retry reuses that job's session setting. Delete the file after processing and revoke the session on the site if exposed.
+
+**Full video remains the default.** Choose **Только субтитры** or pass `--captions-only` for public YouTube captions. This choice preserves your analysis mode for the next full run. Captions alone provide no visual coverage. A session cannot guarantee access. Only temporary network errors and rate limits get up to two automatic retries. A Retry-After over 30 seconds stops automatic retries.
+
+The Windows release bundles Node.js 24. For source installations use Node.js 22+ or Deno 2.3+ and install the pinned yt-dlp and EJS dependencies together. Open Settings for the detected versions. The optional curl-cffi transport is not bundled. No impersonation fallback is enabled.

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import time
 
+from diagnostics import clean
 from engine import ACTIVE, DONE, CHOICES, DEFAULTS, Engine
 
 
@@ -30,6 +31,9 @@ def main(argv=None):
     run.add_argument("--vision-model", default="gemma3:4b")
     run.add_argument("--allow-download", action="store_true")
     run.add_argument("--tiktok-session", action="store_true")
+    run.add_argument("--youtube-session",action="store_true",help="Собственная сессия youtube.cookies.txt")
+    run.add_argument("--instagram-session",action="store_true",help="Собственная сессия instagram.cookies.txt")
+    run.add_argument("--captions-only",action="store_true",help="Только публичные субтитры YouTube")
     run.add_argument("--request-id")
     retry = commands.add_parser("retry")
     save = commands.add_parser("export")
@@ -64,13 +68,22 @@ def main(argv=None):
                       "/", row["total"] or "?", file=sys.stderr)
             if row["state"] not in ACTIVE:
                 if row["state"] not in DONE:
-                    print(row["error"] or row["state"], file=sys.stderr)
+                    detail=row.get("detail")
+                    if detail:
+                        print("[{}] retryable={} ".format(detail["code"],detail["retryable"]),
+                              clean(detail["message"]),clean(detail["suggested_action"]),file=sys.stderr)
+                        if "session" in detail.get("actions",[]):
+                            print("--"+detail["platform"].lower()+"-session",file=sys.stderr)
+                        if "captions" in detail.get("actions",[]) and not row["options"].get("captions_only"):
+                            print("--captions-only",file=sys.stderr)
+                    else:
+                        print(clean(row["error"] or row["state"]), file=sys.stderr)
                     return 1
                 break
             time.sleep(.2)
         result = eng.result(job)
         for warning in result.get("warnings", []):
-            print(warning, file=sys.stderr)
+            print(clean(warning), file=sys.stderr)
         export(result, ns.out, ns.budget)
         return 0 if result["state"] == "completed" else 2
     except KeyboardInterrupt:
@@ -85,5 +98,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as exc:
-        sys.exit(str(exc))
+        sys.exit(clean(str(exc)))
 

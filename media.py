@@ -101,7 +101,7 @@ def _resolve_tiktok_short(url,tick):
         except HTTPError as exc:
             with exc:
                 if exc.code not in (301,302,303,307,308):
-                    raise RuntimeError(f'TikTok вернул HTTP {exc.code}.') from None
+                    raise classify_download_error(exc,'TikTok') from None
                 location=exc.headers.get('Location','')
             target=public_video_source(urljoin(url,location)) if location else None
             if not target or target[0]!='TikTok':
@@ -178,11 +178,45 @@ def _subs(path, opt, tick, warnings):
     return duration, out
 
 
+from diagnostics import (MediaDownloadError, classify_download_error, clean,
+                         validate_sessions, PLATFORMS)
+import random
+import time
+
 def _failure(exc):
-    """Keep useful diagnostics without signed URLs, credentials or command lines."""
-    msg = re.sub(r'\x1b\[[0-9;]*m', '', str(exc))
-    msg = re.sub(r'(?i)https?://\S+|hf_[a-z0-9]+|(?:authorization|token|cookie)[:=].*', '…', msg)
-    return f'{type(exc).__name__}: {msg.splitlines()[0][:230]}' if msg else type(exc).__name__
+    return type(exc).__name__ + ' ' + clean(str(exc))[:230]
+
+
+def download_versions():
+    from importlib.metadata import version, PackageNotFoundError
+    import subprocess
+    result={}
+    for name in ('yt-dlp','yt-dlp-ejs','curl-cffi'):
+        try:
+            result[name]=version(name)
+        except PackageNotFoundError:
+            result[name]=None
+    for name,path in _js_runtimes().items():
+        try:
+            proc=subprocess.run([path['path'],'--version'],capture_output=True,timeout=4,
+                                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            match=re.search(rb'[0-9]+[.][0-9]+[.][0-9]+',proc.stdout)
+            if match and not proc.returncode:
+                result[name]=match[0].decode()
+        except (OSError,subprocess.TimeoutExpired):
+            pass
+    return result
+
+
+def component_problem(versions):
+    def ver(name):
+        return tuple(map(int,re.findall('[0-9]+',versions.get(name) or '')[:3]))
+    if ver('yt-dlp') < (2026,12,12):
+        return 'version_too_old'
+    if ver('yt-dlp-ejs') < (0,9,0) or (ver('yt-dlp')==(2026,12,12) and ver('yt-dlp-ejs')!=(0,9,0)):
+        return 'ejs_missing'
+    if ver('node') < (22,) and ver('deno') < (2,3):
+        return 'js_runtime_missing'
 
 
 def _ffmpeg():
@@ -242,14 +276,41 @@ class _QuietYDL:
     warning = error = info = debug
 
 
+def _downloader(config):
+    # Some extractors replace HTTP errors with a generic DownloadError.
+    # Keep only timing metadata for a matching terminal error.
+    import yt_dlp
+    class Downloader(yt_dlp.YoutubeDL):
+        retry_hint=None
+
+        def __exit__(self,typ,exc,tb):
+            if exc is not None and self.retry_hint:
+                code,delay=self.retry_hint
+                if classify_download_error(exc,'YouTube').code==code:
+                    exc.v2c_retry_after=delay
+            return super().__exit__(typ,exc,tb)
+
+        def urlopen(self,request):
+            try:
+                return super().urlopen(request)
+            except Exception as exc:
+                cause=classify_download_error(exc,'YouTube')
+                if cause.retryable and cause.retry_after is not None:
+                    self.retry_hint=(cause.code,cause.retry_after)
+                raise
+    return Downloader(config)
+
+
 def _public_vtt(vid, folder, opt, tick, config):
     """Use only the public, non-translated subtitle tracks listed for this video."""
     import yt_dlp
     tick('Проверка публичных субтитров YouTube',0,None)
     cfg = dict(quiet=True, no_warnings=True, noplaylist=True, skip_download=True,
-               retries=0, extractor_retries=0, socket_timeout=12, cachedir=False,
+               retries=0, extractor_retries=0, fragment_retries=0, file_access_retries=0, socket_timeout=12, cachedir=False,
                ignore_no_formats_error=True, logger=_QuietYDL(), js_runtimes=config['js_runtimes'])
-    with yt_dlp.YoutubeDL(cfg) as ydl:
+    with _downloader(cfg) as ydl:
+        if opt.get('youtube_session'):
+            _load_session(ydl,folder,'YouTube')
         info=ydl.extract_info('https://www.youtube.com/watch?v='+vid,download=False)
         if not info or info.get('id')!=vid or info.get('availability')!='public' or info.get('is_live'):
             return None
@@ -297,16 +358,22 @@ def _public_vtt(vid, folder, opt, tick, config):
         return target,info.get('title') or vid
 
 
-def _tiktok_session(ydl, folder):
-    """Import only TikTok-domain cookies from a user-provided local file in memory."""
+def _load_session(ydl, folder, platform):
+    """Only import HTTPS cookies for this site's domain. Never give yt-dlp the file."""
     from http.cookiejar import Cookie
-    import time
-    path = folder.parent.parent / 'tiktok.cookies.txt'
+    if platform not in PLATFORMS:
+        raise ValueError('Неизвестный источник')
+    site=platform.lower()
+    path=folder.parent.parent / (site+'.cookies.txt')
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024**2:
+        if str(path).startswith(('\\\\','//')) or path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            raise MediaDownloadError(platform,'cookies_missing')
+        with path.open('rb') as f:
+            raw=f.read(1024**2+1)
+        if len(raw)>1024**2:
             raise ValueError()
-        lines=path.read_text(encoding='utf-8-sig').splitlines()
-        if not lines or not any('Netscape HTTP Cookie File' in x for x in lines[:3]):
+        lines=raw.decode('utf-8-sig').splitlines()
+        if not lines or lines[0].strip()!='# Netscape HTTP Cookie File':
             raise ValueError()
         cookies=[]
         for line in lines:
@@ -317,9 +384,10 @@ def _tiktok_session(ydl, folder):
                 continue
             domain,subdomains,route,secure,expiry,name,value=line.split('\t')
             domain=domain.lower()
-            if not re.fullmatch(r'\.?(?:[a-z0-9-]+\.)*tiktok\.com',domain):
+            if not re.fullmatch(r'\.?(?:[a-z0-9-]+\.)*'+site+r'\.com',domain):
                 continue
-            if (subdomains not in ('TRUE','FALSE') or (subdomains=='TRUE')!=domain.startswith('.')
+            if (secure not in ('TRUE','FALSE') or not re.fullmatch(r'[-A-Za-z0-9_.!#$%&*+^|~]+',name) or ';' in value
+                    or subdomains not in ('TRUE','FALSE') or (subdomains=='TRUE')!=domain.startswith('.')
                     or not route.startswith('/') or not name or not re.fullmatch(r'[0-9]*',expiry)
                     or any(ord(c)<32 or ord(c)==127 for c in name+value+route)):
                 raise ValueError()
@@ -333,30 +401,61 @@ def _tiktok_session(ydl, folder):
             raise ValueError()
         for cookie in cookies:
             ydl.cookiejar.set_cookie(cookie)
+    except MediaDownloadError:
+        raise
     except Exception:
-        raise RuntimeError('Локальная сессия TikTok отсутствует, истекла или имеет неверный формат. '
-                           'Поместите актуальный файл tiktok.cookies.txt в папку данных программы.') from None
+        raise MediaDownloadError(platform,'cookies_invalid') from None
 
 
-def _download(source, folder, opt, tick):
+def _tiktok_session(ydl,folder):
+    _load_session(ydl,folder,'TikTok')
+
+
+def _download(source,folder,opt,tick):
     parsed=public_video_source(source)
     if not parsed:
-        raise ValueError('Укажите ссылку на один публичный ролик YouTube, TikTok или Instagram Reels.')
-    platform,canonical,short=parsed
-    vid=youtube_id(canonical) if platform=='YouTube' else None
-    if opt.get('tiktok_session') and platform!='TikTok':
-        raise ValueError('Локальная сессия предназначена только для TikTok.')
+        raise ValueError('Укажите ссылку на публичный ролик.')
+    platform=parsed[0]
+    validate_sessions(opt,platform)
     if opt.get('captions_only') and platform!='YouTube':
         raise ValueError('Режим «Субтитры YouTube» работает только со ссылками YouTube.')
-    if vid and opt.get('captions_only'):
+    if parsed[2] and opt.get('tiktok_session'):
+        raise ValueError('Для сессии TikTok вставьте полную ссылку /@…/video/…')
+    for attempt in range(3):
         try:
-            track=_public_vtt(vid,folder,opt,tick,{'js_runtimes':_js_runtimes()})
+            return _download_once(parsed,folder,opt,tick)
         except InterruptedError:
             raise
         except Exception as exc:
-            raise RuntimeError('Не удалось получить публичные субтитры YouTube. '+_failure(exc)) from None
+            err=classify_download_error(exc,platform)
+        if opt.get('captions_only') and 'captions' in err.actions:
+            err.actions.remove('captions')
+            err.suggested_action=err.hint=err.hint.replace(' Можно выбрать «Только субтитры», если они публичны.','')
+        if not err.retryable or attempt>=2 or (err.retry_after or 0)>30:
+            if err.code in ('unknown','format_unavailable','http_403','bot_check','tiktok_challenge'):
+                versions=download_versions()
+                issue=component_problem(versions)
+                if issue and (platform=='YouTube' or issue=='version_too_old'):
+                    if err.code=='unknown':
+                        raise MediaDownloadError(platform,issue)
+                    err.component_code=issue
+                    err.suggested_action+=' '+MediaDownloadError(platform,issue).message+' Обновите компоненты.'
+                if platform!='YouTube' and not versions['curl-cffi']:
+                    err.suggested_action+=' Дополнительный транспорт curl-cffi не установлен.'
+                err.hint=err.suggested_action
+            raise err from None
+        delay=max(err.retry_after or 0,2**attempt+random.uniform(0,0.5))
+        tick('Ожидание повтора',attempt+1,2)
+        time.sleep(delay)
+
+
+def _download_once(parsed,folder,opt,tick):
+    platform,canonical,short=parsed
+    vid=youtube_id(canonical) if platform=='YouTube' else None
+    if vid and opt.get('captions_only'):
+        track=_public_vtt(vid,folder,opt,tick,{'js_runtimes':_js_runtimes()})
         if not track:
-            raise RuntimeError('YouTube не вернул публичные субтитры. Вставьте текст с таймкодами или выберите локальный файл.')
+            raise MediaDownloadError(platform,'captions_missing')
         opt['_youtube_captions']['reason']='Режим «Субтитры YouTube».'
         return track
     try:
@@ -364,14 +463,7 @@ def _download(source, folder, opt, tick):
     except ImportError:
         raise RuntimeError('Для онлайн-видео установите yt-dlp или откройте локальный файл.') from None
     if short:
-        if opt.get('tiktok_session'):
-            raise ValueError('Для авторизованной сессии откройте ссылку в браузере и вставьте полную ссылку TikTok /@…/video/….')
-        try:
-            canonical=_resolve_tiktok_short(canonical,tick)
-        except InterruptedError:
-            raise
-        except Exception as exc:
-            raise RuntimeError('TikTok. Не удалось раскрыть короткую ссылку. '+_failure(exc)) from None
+        canonical=_resolve_tiktok_short(canonical,tick)
     rejected = []
     def report(d):
         tick('download', d.get('downloaded_bytes') or 0,
@@ -383,9 +475,13 @@ def _download(source, folder, opt, tick):
         tick('download', 0, None)
         if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming'):
             return reject('Дождитесь окончания трансляции.')
-        if (info.get('availability') not in (None, 'public') or info.get('has_drm')
-                or (info.get('age_limit') or 0)>=18):
-            return reject('Доступны только публичные ролики без возрастных ограничений и DRM.')
+        if info.get('has_drm'):
+            return reject('drm')
+        if (info.get('age_limit') or 0)>=18:
+            return reject('age_restricted')
+        if info.get('availability') not in (None,'public'):
+            return reject({'subscriber_only':'members_only','needs_auth':'auth_required',
+                           'premium_only':'members_only'}.get(info['availability'],'private'))
         if info.get('_type') in ('playlist','multi_video') or info.get('entries') is not None:
             return reject('Укажите ссылку на отдельное видео, не на профиль или плейлист.')
         if platform=='TikTok' and info.get('id') and str(info['id'])!=canonical.rsplit('/',1)[-1]:
@@ -408,7 +504,7 @@ def _download(source, folder, opt, tick):
         fmt = 'bv[vcodec^=avc1][height<=1080]/bv[height<=1080]/b,ba[ext=m4a]/ba/b'
     # A standalone video-only format would silently drop the original speech.
     config = dict(noplaylist=True, quiet=True, no_warnings=True, outtmpl=str(folder).replace('%','%%')+'/source.%(format_id)s.%(ext)s',
-                  format=fmt, progress_hooks=[report], match_filter=check, retries=2,
+                  format=fmt, progress_hooks=[report], match_filter=check, retries=0, extractor_retries=0, fragment_retries=0, file_access_retries=0,
                   socket_timeout=25, overwrites=True, cachedir=False)
     if ffmpeg:
         config['ffmpeg_location'] = ffmpeg
@@ -417,9 +513,9 @@ def _download(source, folder, opt, tick):
         config['allowed_extractors']=[platform]
     tick('download',0,None)
     try:
-        with yt_dlp.YoutubeDL(config) as ydl:
-            if opt.get('tiktok_session'):
-                _tiktok_session(ydl,folder)
+        with _downloader(config) as ydl:
+            if opt.get(platform.lower()+'_session'):
+                _load_session(ydl,folder,platform)
             if platform=='YouTube':
                 item=ydl.extract_info(canonical,download=True)
             else:
@@ -448,33 +544,13 @@ def _download(source, folder, opt, tick):
     except Exception as exc:
         tick('download',0,None)
         if rejected:
-            raise RuntimeError(rejected[-1]) from None
-        msg = str(exc).lower()
-        protected=any(reason in msg for reason in ('sign in','private video','members-only','age-restricted','drm','geo-restricted'))
-        if platform=='YouTube' and not protected and ('403' in msg or 'requested format' in msg or 'no video formats' in msg):
-            reason='YouTube вернул HTTP 403.' if '403' in msg else 'Нет доступной дорожки YouTube.'
-            advice='JavaScript-рантайм найден.' if config['js_runtimes'] else 'Не найден поддерживаемый Node.js или Deno.'
-            raise RuntimeError(f'{reason} Медиа не получено; субтитры не заменяют видео. {advice} '
-                               'Если платформа отклоняет загрузку, выберите разрешённый локальный видеофайл.') from None
-        if platform=='TikTok' and opt.get('tiktok_session'):
-            if str(exc).startswith('Локальная сессия TikTok отсутствует'):
-                raise RuntimeError(str(exc)) from None
-            raise RuntimeError('TikTok не предоставил медиадорожки авторизованной сессии. '
-                               'Проверьте вход и доступность ролика в браузере; обновите локальный файл сессии '
-                               'или выберите разрешённый локальный видеофайл.') from None
-        if platform=='TikTok' and (protected or '403' in msg or 'login' in msg or 'log in' in msg or 'unavailable' in msg):
-            raise RuntimeError('TikTok отклонил загрузку. Для доступного вам публичного видео можно '
-                               'включить локальную сессию TikTok; если доступ всё равно закрыт, выберите локальный файл.') from None
-        if protected or 'unavailable' in msg:
-            hint = 'Доступ без авторизации невозможен. Откройте локальный файл.'
-        elif 'getaddrinfo' in msg or 'resolve' in msg or 'timed out' in msg:
-            hint = 'Сервер недоступен. Проверьте подключение к интернету или выберите локальный файл.'
-        elif 'permission' in msg or 'no space' in msg:
-            hint = 'Проверьте доступ и свободное место на диске.'
-        else:
-            hint = ('Проверьте сеть, обновите yt-dlp и Deno или выберите локальный файл.'
-                    if platform=='YouTube' else 'Проверьте доступность публичного ролика и версию yt-dlp; можно выбрать локальный файл.')
-        raise RuntimeError(f'{platform}. {hint} {_failure(exc)}') from None
+            reason=rejected[-1]
+            if reason in ('drm','age_restricted','members_only','auth_required','private'):
+                raise MediaDownloadError(platform,reason) from None
+            if 'места' in reason:
+                raise MediaDownloadError(platform,'disk_space') from None
+            raise ValueError(reason) from None
+        raise classify_download_error(exc,platform) from None
 
 
 def _open(path):
