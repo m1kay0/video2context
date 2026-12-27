@@ -12,7 +12,8 @@ class TestMedia(unittest.TestCase):
                         ('json3',b'{"events":[{"tStartMs":0,"dDurationMs":2000,"segs":[{"utf8":"hello"}]}]}')]:
             info={'id':vid,'availability':'public','automatic_captions':{'en-orig':[dict(ext=ext,url='https://www.youtube.com/api/timedtext?v='+vid)]}}
             error=RuntimeError('HTTP Error 403: Forbidden')
-            with patch.object(yt_dlp.YoutubeDL,'extract_info',side_effect=error), patch.object(media,'_public_vtt') as fallback:
+            with patch.object(yt_dlp.YoutubeDL,'extract_info',side_effect=error), patch.object(media,'_public_vtt') as fallback, \
+                    patch.object(media,'_fallback_download',side_effect=media._FallbackUnavailable('offline')):
                 with self.assertRaisesRegex(RuntimeError,'HTTP 403'):self.run_file('https://youtu.be/'+vid)
                 fallback.assert_not_called()
             with patch.object(yt_dlp.YoutubeDL,'extract_info',return_value=info), patch.object(yt_dlp.YoutubeDL,'urlopen',return_value=io.BytesIO(raw)):

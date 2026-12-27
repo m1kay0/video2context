@@ -144,7 +144,8 @@ class SocialDownloadTest(unittest.TestCase):
                     fallback.assert_not_called()
 
     def test_no_youtube_subtitle_fallback_on_social_http_error(self):
-        with patch.object(self.ydl,'extract_info',side_effect=RuntimeError('HTTP Error 403: Forbidden')),patch.object(media,'_public_vtt') as fallback:
+        with patch.object(self.ydl,'extract_info',side_effect=RuntimeError('HTTP Error 403: Forbidden')),patch.object(media,'_public_vtt') as fallback, \
+                patch.object(media,'_fallback_download',side_effect=media._FallbackUnavailable('offline')):
             with self.assertRaisesRegex(RuntimeError,'TikTok'):
                 media._download(TIKTOK,self.folder,{},lambda *a:None)
             fallback.assert_not_called()

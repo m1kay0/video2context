@@ -5,6 +5,7 @@ import base64
 import csv
 import html
 import io
+import ipaddress
 import json
 import os
 import re
@@ -15,11 +16,22 @@ import urllib.request
 from urllib.error import HTTPError
 import wave
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit, urljoin
+from urllib.parse import parse_qs, urlsplit, urljoin, urlencode
 
 LANG = dict(ru='rus', en='eng', uk='ukr', pl='pol', es='spa')
 STAMP = r'(?:(?:\d+):)?\d{2}:[0-5]\d[.,]\d{3}'
 CUE = re.compile(rf'^\s*({STAMP})\s*-->\s*({STAMP})(?:\s.*)?$')
+
+# Keyless public media endpoints used only when the direct extractor is refused
+# (datacenter IP bot checks, extractor outages). Override via V2C_* env vars.
+THIRD_PARTY_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                  '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
+INVIDIOUS_FALLBACKS = ('https://yt.chocolatemoo53.com',)
+PIPED_FALLBACKS = ('https://api.piped.private.coffee',)
+TIKWM_ENDPOINT = 'https://www.tikwm.com/api/'
+INVIDIOUS_DIRECTORY = 'https://api.invidious.io/instances.json?sort_by=health'
+FALLBACK_TIMEOUT = 30
+FALLBACK_CHUNK = 64 * 1024
 
 
 def youtube_id(url):
@@ -344,6 +356,438 @@ class MediaSourceError(RuntimeError):
         self.source_code = code
 
 
+class _FallbackUnavailable(RuntimeError):
+    pass
+
+
+class _FallbackTooLarge(_FallbackUnavailable):
+    pass
+
+
+def _public_https(url):
+    """Return the split URL only for https URLs on a public host (default port)."""
+    try:
+        u = urlsplit(url)
+        host = u.hostname
+        port = u.port
+    except (TypeError, ValueError):
+        return None
+    if (u.scheme != 'https' or not host or u.username is not None or u.password is not None
+            or port not in (None, 443) or host == 'localhost'
+            or host.endswith(('.localhost', '.local', '.internal'))):
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return u
+    if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+            or ip.is_multicast or ip.is_unspecified):
+        return None
+    return u
+
+
+def _open_url(req, timeout):
+    class SafeRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            newurl = urljoin(req.full_url, newurl)
+            if not _public_https(newurl):
+                raise HTTPError(newurl, code, 'Небезопасный редирект.', headers, fp)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(), SafeRedirect())
+    return opener.open(req, timeout=timeout)
+
+
+def _fetch_json(url, timeout=20, limit=4 * 1024 ** 2):
+    if not _public_https(url):
+        raise _FallbackUnavailable('Небезопасный адрес API.')
+    req = urllib.request.Request(url, headers={'User-Agent': THIRD_PARTY_UA, 'Accept': 'application/json'})
+    try:
+        with _open_url(req, timeout) as resp:
+            raw = resp.read(limit + 1)
+    except _FallbackUnavailable:
+        raise
+    except Exception as exc:
+        raise _FallbackUnavailable(_failure(exc)) from None
+    if len(raw) > limit:
+        raise _FallbackUnavailable('Ответ API слишком большой.')
+    try:
+        return json.loads(raw.decode('utf-8'))
+    except Exception as exc:
+        raise _FallbackUnavailable(_failure(exc)) from None
+
+
+def _download_http(url, target, opt, tick, limit):
+    """Stream one public https media file into folder, bounded by size and cancellation."""
+    if not _public_https(url):
+        raise _FallbackUnavailable('Небезопасная ссылка на медиа.')
+    max_bytes = opt.get('_max_download_bytes')
+    if limit is not None and max_bytes:
+        limit = min(limit, max_bytes)
+    req = urllib.request.Request(url, headers={'User-Agent': THIRD_PARTY_UA, 'Accept': '*/*'})
+    try:
+        with _open_url(req, FALLBACK_TIMEOUT) as resp:
+            total = resp.headers.get('Content-Length')
+            total = int(total) if total and total.isdigit() else None
+            if limit and total and total > limit:
+                raise _FallbackTooLarge('Файл превышает допустимый размер.')
+            if total and total * 2 > shutil.disk_usage(target.parent).free:
+                raise _FallbackUnavailable('Недостаточно места для загрузки.')
+            done = 0
+            with open(target, 'wb') as out:
+                while True:
+                    chunk = resp.read(FALLBACK_CHUNK)
+                    if not chunk:
+                        break
+                    done += len(chunk)
+                    if limit and done > limit:
+                        raise _FallbackTooLarge('Файл превышает допустимый размер.')
+                    out.write(chunk)
+                    tick('download', done, total)
+            if not done:
+                raise _FallbackUnavailable('Пустой ответ медиасервера.')
+            return done
+    except (InterruptedError, _FallbackUnavailable):
+        target.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        target.unlink(missing_ok=True)
+        raise _FallbackUnavailable(_failure(exc)) from None
+
+
+def _height(fmt):
+    for key in ('resolution', 'qualityLabel', 'quality'):
+        value = fmt.get(key)
+        if isinstance(value, str):
+            m = re.search(r'(\d{2,4})p', value)
+            if m:
+                return int(m.group(1))
+    return 0
+
+
+def _codec_rank(fmt):
+    name = ' '.join(str(fmt.get(k) or '') for k in ('encoding', 'type')).lower()
+    if 'h264' in name or 'avc1' in name:
+        return 0
+    if 'vp9' in name or 'vp09' in name:
+        return 1
+    if 'av01' in name or 'av1' in name:
+        return 2
+    return 3
+
+
+def _audio_rank(fmt):
+    name = ' '.join(str(fmt.get(k) or '') for k in ('encoding', 'type')).lower()
+    if 'mp4a' in name or 'aac' in name:
+        return 0
+    if 'opus' in name:
+        return 1
+    return 2
+
+
+def _format_size(fmt, duration):
+    for key in ('clen', 'contentLength'):
+        try:
+            size = int(fmt.get(key) or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if size > 0:
+            return size
+    try:
+        bitrate = int(fmt.get('bitrate') or 0)
+    except (TypeError, ValueError):
+        bitrate = 0
+    if bitrate > 0 and duration:
+        return int(bitrate * duration / 8)
+    return None
+
+
+def _media_ext(fmt, video):
+    container = str(fmt.get('container') or '').lower()
+    if container in ('mp4', 'm4a', 'webm', 'mkv', '3gp', 'ogg'):
+        return 'm4a' if container == 'm4a' else container
+    mime = str(fmt.get('mimeType') or fmt.get('type') or '')
+    if 'mp4' in mime:
+        return 'mp4'
+    if 'webm' in mime:
+        return 'webm'
+    return 'mp4' if video else 'm4a'
+
+
+def _configured(name, defaults):
+    raw = os.environ.get(name)
+    if raw is None:
+        return [x.rstrip('/') for x in defaults]
+    return [x.strip().rstrip('/') for x in raw.split(',') if x.strip()]
+
+
+def _valid_bases(values):
+    out = []
+    for base in values:
+        u = _public_https(base)
+        if u and u.path in ('', '/') and base not in out:
+            out.append(base.rstrip('/'))
+    return out
+
+
+def _invidious_directory():
+    try:
+        data = _fetch_json(INVIDIOUS_DIRECTORY, timeout=10, limit=512 * 1024)
+    except Exception:
+        return []
+    out = []
+    if isinstance(data, list):
+        for entry in data:
+            if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+                continue
+            info = entry[1]
+            if not isinstance(info, dict) or info.get('type') != 'https' or info.get('api') is False:
+                continue
+            if (info.get('monitor') or {}).get('down'):
+                continue
+            uri = str(info.get('uri') or '').rstrip('/')
+            if _public_https(uri) and uri not in out:
+                out.append(uri)
+            if len(out) >= 6:
+                break
+    return out
+
+
+def _download_invidious(base, vid, folder, opt, tick):
+    base = base.rstrip('/')
+    info = _fetch_json(f'{base}/api/v1/videos/{vid}?local=true', timeout=20)
+    if not isinstance(info, dict) or info.get('videoId') != vid:
+        raise _FallbackUnavailable('Некорректный ответ Invidious.')
+    if info.get('liveNow') or info.get('isUpcoming'):
+        raise MediaSourceError('source_restricted', 'Дождитесь окончания трансляции.')
+    if info.get('premium') or info.get('paid'):
+        raise MediaSourceError('source_restricted',
+                               'Доступны только публичные ролики без возрастных ограничений и DRM.')
+    try:
+        duration = int(info.get('lengthSeconds') or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    if opt.get('_max_duration_ms') and duration and duration * 1000 > opt['_max_duration_ms']:
+        raise MediaSourceError('source_restricted', 'Видео превышает допустимую длительность веб-версии.')
+    host = urlsplit(base).hostname
+    formats = []
+    for fmt in info.get('adaptiveFormats') or []:
+        if not isinstance(fmt, dict):
+            continue
+        media_url = fmt.get('url')
+        parsed = _public_https(media_url) if isinstance(media_url, str) else None
+        if parsed and parsed.hostname == host:
+            formats.append(fmt)
+    audio = [f for f in formats if str(f.get('type') or '').startswith('audio/')]
+    if not audio:
+        raise _FallbackUnavailable('Invidious не вернул аудиодорожку.')
+    audio.sort(key=lambda f: (_audio_rank(f), -int(f.get('bitrate') or 0), _format_size(f, duration) or 0))
+    audio_fmt = audio[0]
+    max_bytes = opt.get('_max_download_bytes')
+    audio_est = _format_size(audio_fmt, duration)
+    if max_bytes and audio_est and audio_est > max_bytes:
+        raise _FallbackTooLarge('Аудиодорожка превышает допустимый размер.')
+    tick('download', 0, audio_est)
+    audio_path = folder / f'fallback.audio.{_media_ext(audio_fmt, False)}'
+    audio_path.unlink(missing_ok=True)
+    audio_size = _download_http(audio_fmt['url'], audio_path, opt, tick, max_bytes)
+    title = info.get('title') or vid
+    if opt.get('mode') == 'speech':
+        return audio_path, title
+    videos = [f for f in formats if str(f.get('type') or '').startswith('video/')
+              and 0 < _height(f) <= 1080]
+    if not videos:
+        audio_path.unlink(missing_ok=True)
+        raise _FallbackUnavailable('Invidious не вернул видеодорожку.')
+    videos.sort(key=lambda f: (-_height(f), _codec_rank(f), -int(f.get('bitrate') or 0)))
+    budget = max_bytes - audio_size if max_bytes else None
+    if opt.get('_max_download_bytes') and audio_size > opt['_max_download_bytes']:
+        audio_path.unlink(missing_ok=True)
+        raise _FallbackTooLarge('Файл превышает допустимый размер.')
+    for fmt in videos:
+        estimate = _format_size(fmt, duration)
+        if budget is not None and estimate and estimate > budget:
+            continue
+        video_path = folder / f'fallback.video.{_media_ext(fmt, True)}'
+        video_path.unlink(missing_ok=True)
+        try:
+            _download_http(fmt['url'], video_path, opt, tick, budget)
+        except _FallbackTooLarge:
+            continue
+        except _FallbackUnavailable:
+            audio_path.unlink(missing_ok=True)
+            raise
+        try:
+            tick('Объединение видео и звука', 0, None)
+            path = _combine(video_path, audio_path, folder, tick)
+        except InterruptedError:
+            audio_path.unlink(missing_ok=True)
+            video_path.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            audio_path.unlink(missing_ok=True)
+            video_path.unlink(missing_ok=True)
+            raise _FallbackUnavailable(_failure(exc)) from None
+        audio_path.unlink(missing_ok=True)
+        video_path.unlink(missing_ok=True)
+        return path, title
+    audio_path.unlink(missing_ok=True)
+    raise _FallbackTooLarge('Видео превышает допустимый размер веб-версии.')
+
+
+def _download_piped(base, vid, folder, opt, tick):
+    info = _fetch_json(f'{base.rstrip("/")}/streams/{vid}', timeout=20)
+    if not isinstance(info, dict):
+        raise _FallbackUnavailable('Некорректный ответ Piped.')
+    if info.get('livestream') or info.get('isUpcoming'):
+        raise MediaSourceError('source_restricted', 'Дождитесь окончания трансляции.')
+    try:
+        duration = int(info.get('duration') or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    if opt.get('_max_duration_ms') and duration and duration * 1000 > opt['_max_duration_ms']:
+        raise MediaSourceError('source_restricted', 'Видео превышает допустимую длительность веб-версии.')
+    streams = []
+    for stream in info.get('videoStreams') or []:
+        if not isinstance(stream, dict) or stream.get('videoOnly'):
+            continue
+        if not str(stream.get('mimeType') or '').startswith('video/'):
+            continue
+        try:
+            itag = int(stream.get('itag') or 0)
+        except (TypeError, ValueError):
+            itag = 0
+        if itag <= 0 or not isinstance(stream.get('url'), str):
+            continue
+        if _public_https(stream['url']):
+            streams.append(stream)
+    if not streams:
+        raise _FallbackUnavailable('Piped не вернул пригодную видеодорожку.')
+    streams.sort(key=lambda s: (-_height(s), _codec_rank(s)))
+    max_bytes = opt.get('_max_download_bytes')
+    for stream in streams:
+        if _height(stream) and _height(stream) > 1080:
+            continue
+        estimate = _format_size(stream, duration)
+        if max_bytes and estimate and estimate > max_bytes:
+            continue
+        path = folder / f'fallback.video.{_media_ext(stream, True)}'
+        path.unlink(missing_ok=True)
+        try:
+            _download_http(stream['url'], path, opt, tick, max_bytes)
+        except _FallbackTooLarge:
+            continue
+        return path, info.get('title') or vid
+    raise _FallbackTooLarge('Видео превышает допустимый размер веб-версии.')
+
+
+def _download_tikwm(url, vid, folder, opt, tick):
+    endpoint = os.environ.get('V2C_TIKWM_URL') or TIKWM_ENDPOINT
+    if not _public_https(endpoint):
+        raise _FallbackUnavailable('Некорректный адрес TikWM.')
+    api = endpoint + ('&' if '?' in endpoint else '?') + urlencode({'url': url, 'hd': 1})
+    payload = _fetch_json(api, timeout=35)
+    if not isinstance(payload, dict) or payload.get('code') != 0 or not isinstance(payload.get('data'), dict):
+        message = payload.get('msg') if isinstance(payload, dict) else None
+        raise _FallbackUnavailable(str(message or 'TikWM не вернул данные.'))
+    data = payload['data']
+    if str(data.get('id') or '') != vid:
+        raise _FallbackUnavailable('TikWM вернул другое видео.')
+    if data.get('images'):
+        raise _FallbackUnavailable('Ссылка ведёт на фото-пост, а не на видео.')
+    try:
+        duration = int(data.get('duration') or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    if opt.get('_max_duration_ms') and duration and duration * 1000 > opt['_max_duration_ms']:
+        raise MediaSourceError('source_restricted', 'Видео превышает допустимую длительность веб-версии.')
+    max_bytes = opt.get('_max_download_bytes')
+    title = data.get('title') or vid
+    candidates = []
+    for url_key, size_key in (('hdplay', 'hd_size'), ('play', 'size')):
+        media_url = data.get(url_key)
+        if not isinstance(media_url, str) or not media_url:
+            continue
+        media_url = urljoin(endpoint, media_url)
+        if not _public_https(media_url):
+            continue
+        try:
+            size = int(data.get(size_key) or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if max_bytes and size and size > max_bytes:
+            continue
+        candidates.append((media_url, size or None))
+    if not candidates:
+        if any(data.get(k) for k in ('hdplay', 'play')):
+            raise _FallbackTooLarge('Видео превышает допустимый размер веб-версии.')
+        raise _FallbackUnavailable('TikWM не вернул ссылку на видео.')
+    for media_url, size in candidates:
+        path = folder / 'fallback.video.mp4'
+        path.unlink(missing_ok=True)
+        try:
+            tick('download', 0, size)
+            _download_http(media_url, path, opt, tick, max_bytes)
+        except _FallbackTooLarge:
+            continue
+        return path, title
+    raise _FallbackTooLarge('Видео превышает допустимый размер веб-версии.')
+
+
+def _fallback_download(platform, canonical, folder, opt, tick):
+    """Resolve public YouTube/TikTok media through keyless mirrors when yt-dlp is refused."""
+    if platform == 'YouTube':
+        vid = youtube_id(canonical)
+        if not vid:
+            raise _FallbackUnavailable('Некорректная ссылка YouTube.')
+        errors = []
+        size_blocked = False
+        tried = set()
+        candidates = _valid_bases(_configured('V2C_INVIDIOUS_URLS', INVIDIOUS_FALLBACKS))
+        directory_checked = False
+        while True:
+            if not candidates and not directory_checked:
+                directory_checked = True
+                fresh = [b for b in _invidious_directory() if b not in tried]
+                candidates.extend(_valid_bases(fresh))
+            if not candidates:
+                break
+            base = candidates.pop(0)
+            if base in tried:
+                continue
+            tried.add(base)
+            try:
+                tick('download', 0, None)
+                return _download_invidious(base, vid, folder, opt, tick)
+            except _FallbackTooLarge as exc:
+                size_blocked = True
+                errors.append(str(exc))
+            except _FallbackUnavailable as exc:
+                errors.append(str(exc))
+        for base in _valid_bases(_configured('V2C_PIPED_URLS', PIPED_FALLBACKS)):
+            if base in tried:
+                continue
+            tried.add(base)
+            try:
+                tick('download', 0, None)
+                return _download_piped(base, vid, folder, opt, tick)
+            except _FallbackTooLarge as exc:
+                size_blocked = True
+                errors.append(str(exc))
+            except _FallbackUnavailable as exc:
+                errors.append(str(exc))
+        if size_blocked:
+            raise MediaSourceError('source_restricted', 'Видео превышает допустимый размер веб-версии.')
+        raise _FallbackUnavailable('; '.join(errors[-3:]) or 'Нет резервных источников.')
+    if platform == 'TikTok':
+        vid = canonical.rsplit('/', 1)[-1]
+        tick('download', 0, None)
+        try:
+            return _download_tikwm(canonical, vid, folder, opt, tick)
+        except _FallbackTooLarge:
+            raise MediaSourceError('source_restricted', 'Видео превышает допустимый размер веб-версии.') from None
+    raise _FallbackUnavailable('Нет резервного источника.')
+
+
 def _download(source, folder, opt, tick):
     parsed=public_video_source(source)
     if not parsed:
@@ -463,7 +907,21 @@ def _download(source, folder, opt, tick):
         if rejected:
             raise MediaSourceError("source_restricted", rejected[-1]) from None
         msg = str(exc).lower()
-        protected=any(reason in msg for reason in ('sign in','private video','members-only','age-restricted','drm','geo-restricted'))
+        bot_gate=any(reason in msg for reason in ('not a bot','not a robot','bot check','unusual traffic'))
+        hard_lock=any(reason in msg for reason in ('private video','members-only','age-restricted','drm','geo-restricted'))
+        protected=hard_lock or (platform=='YouTube' and not bot_gate and 'sign in' in msg)
+        if not protected and platform in ('YouTube','TikTok'):
+            try:
+                return _fallback_download(platform,canonical,folder,opt,tick)
+            except InterruptedError:
+                raise
+            except MediaSourceError:
+                raise
+            except _FallbackUnavailable:
+                pass
+            except Exception:
+                pass
+            tick('download',0,None)
         if platform=='YouTube' and not protected and ('403' in msg or 'requested format' in msg or 'no video formats' in msg):
             reason='YouTube вернул HTTP 403.' if '403' in msg else 'Нет доступной дорожки YouTube.'
             advice='JavaScript-рантайм найден.' if config['js_runtimes'] else 'Не найден поддерживаемый Node.js или Deno.'
