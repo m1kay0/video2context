@@ -1,7 +1,8 @@
 name: Publish web preview
 on:
   push:
-    tags: [v2.0.0-alpha.4]
+    branches: [v2-web]
+    paths: ['.github/workflows/web-release.yml']
 permissions:
   contents: write
 jobs:
@@ -12,6 +13,11 @@ jobs:
       - name: Publish web prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ github.sha }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" --verify-tag --prerelease --latest=false \
+          if gh release view v2.0.0-alpha.4 >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh release create v2.0.0-alpha.4 --target "$RELEASE_COMMIT" --prerelease --latest=false \
             --title "Video2Context Web 2.0.0-alpha.4" --notes-file docs/WEB-ALPHA4.md
+
