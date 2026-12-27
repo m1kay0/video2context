@@ -1,6 +1,6 @@
 # Video2Context
 
-> **Web preview — 2.0.0-alpha.3** (branch `v2-web`). [Open the private website](https://video2context.opal-vale-6407.chatgpt.site). The private website uses a server-side Modal backend; deployment remains gated by the operator’s verified no-overage budget. See [Web setup](docs/WEB.md) and [cloud deployment](deploy/MODAL.md). The stable Windows version and main branch remain unchanged.
+> **Web preview — 2.0.0-alpha.4** (branch `v2-web`). [Open the private website](https://video2context.opal-vale-6407.chatgpt.site). The private website uses a server-side Modal backend; deployment remains gated by the operator’s verified no-overage budget. See [Web setup](docs/WEB.md) and [cloud deployment](deploy/MODAL.md). The stable Windows version and main branch remain unchanged.
 
 **Turn videos into searchable, timestamped learning materials.** Video2Context transcribes speech, reads text from changing frames, highlights useful passages, and extracts mentioned links and GitHub repositories. Review transcripts, notes and resource links in the browser, or export compact context for an AI assistant.
 

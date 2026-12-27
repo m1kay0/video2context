@@ -16,6 +16,8 @@ This is a deployment adapter for the existing private Video2Context API, not a s
    - `V2C_PASSWORD`: privately generated strong random password, at least 16 characters, share only with the intended user.
    - `V2C_SESSION_SECRET`: independently generated cryptographic random string, at least 32 characters. Keep stable across restarts or existing sessions are invalidated.
    - `V2C_PUBLIC_ORIGIN`: exact HTTPS origin of the deployed Modal web endpoint, no path or trailing slash (usually `https://<workspace>--video2context-cloud-web.modal.run`; verify the actual address in Modal). This is the backend origin even when a separate frontend reverse-proxies it.
+   - `V2C_DAILY_MICRO` and `V2C_MONTHLY_MICRO`: positive integer admission budgets in micro-units (1 USD = 1,000,000).
+   - `V2C_MICRO_PER_SECOND`: positive integer worker price per second in the same unit. Missing budget or price settings block admission with `budget_not_configured` or `price_unknown`. The Modal secret must contain all three keys.
 3. From an authorized operator CI environment or the repository root, deploy `modal deploy modal_app.py`. The named Dict `v2c-jobs` and Volume `v2c-data` are created if absent. Do not expose deployment tokens in the frontend. Set Modal API token ID and secret through the operator's CI secret manager when automating a deployment; avoid console echo and committing credential files.
 4. Open the reported HTTPS URL; verify `/api/session`, sign in, submit one public supported link and a small SRT test, check progress, result, exports, cancellation, and billing. For a separate frontend, configure its server-side reverse proxy to target the exact HTTPS backend origin, set upstream Host and Origin appropriately, forward the `v2c_session` cookie and `X-V2C` header, and keep the backend credentials out of client code. Verify HTTPS cookie forwarding; never broadly enable CORS.
 5. After deploy, the normal user only opens the website and pastes a link. No PowerShell or local server is required. The actual account, credentials, hard budget and end-to-end live media smoke test are prerequisites; this repository does not establish them merely by including the deployment file.
@@ -27,7 +29,7 @@ This is a deployment adapter for the existing private Video2Context API, not a s
 - Single-user password protection, HTTPS-only cookies for remote hosts, existing source/path validation and per-video file/duration limits. This is not a public multi-tenant offering; there is no individual account system, global retention policy, or privacy/abuse moderation program. Authorized operator must periodically review retained uploads, frames, results, model cache and metadata. Deleting a Volume or Dict is destructive; never delete active data casually.
 - CPU-only processing. Cold start, model download and source network speed may add delay. Embedding the web UI is not a performance benchmark and there is no verified one-minute service-level agreement.
 - TikTok/YouTube/Instagram can deny server access due to authentication, rights, geo restrictions or platform rate limits. This setup does not bypass login or access control and does not bundle account cookies or paid proxies. Caption-only results stay clearly source-labeled, and a denied/TikTok private video requires a permitted alternative (e.g. user-provided media). No full image understanding model is configured; existing OCR and frame/timeline analysis are supported.
-- Provider-specific HTTP body, queue, storage and request limits may be lower than application's max 256 MiB/1 hour; verify against live workspace. `Function.spawn` and direct polling/volume behavior are implemented per the provider docs, but were not verified in a real Modal deployment here.
+- Provider-specific HTTP body, queue, storage and request limits may be lower than the application's 95 MiB upload cap (99,614,720 bytes) and 45-minute remote duration cap (`REMOTE_JOB_TIMEOUT=2700`). Local jobs may accept up to 60 minutes (`LOCAL_DURATION_MS=3600000`); verify against live workspace. `Function.spawn` and direct polling/volume behavior are implemented per the provider docs, but were not verified in a real Modal deployment here.
 
 References: [Function invocation](https://modal.com/docs/guide/function-invocation-methods), [web endpoint timeouts](https://modal.com/docs/guide/webhook-timeouts), [Volume persistence](https://modal.com/docs/guide/volumes), [WSGI apps](https://modal.com/docs/guide/webhooks).
 
@@ -35,4 +37,28 @@ Local validation without an account: `python -m unittest -v test_modal_queue` wi
 
 ## Owner-private hosted site
 
-The hosted gateway can use a server-side `V2C_BACKEND_PASSWORD` and `V2C_OWNER_EMAIL` to establish a backend session for the authenticated Site owner. These values are secret runtime bindings, not browser assets. The gateway rejects a mismatched or anonymous platform identity, even if the Site audience later changes. Keep the owner-only platform access policy in place. Never commit or log the password or session secret. After initial provisioning, normal deployments reuse the existing Modal secret without rotating its password. The separate opt-in smoke workflow tests one previously supplied video URL and cancels if the test exceeds four minutes.
+The hosted gateway can use a server-side `V2C_BACKEND_PASSWORD` and `V2C_OWNER_EMAIL` to establish a backend session for the authenticated Site owner. These values are secret runtime bindings, not browser assets. The gateway rejects a mismatched or anonymous platform identity, even if the Site audience later changes. Keep the owner-only platform access policy in place. Never commit or log the password or session secret. After initial provisioning, normal deployments reuse the existing Modal secret without rotating its password. The separate manual acceptance workflow uploads an authorized bundled clip.
+
+## Billing and reconciliation
+
+Admission reserves an estimate based on worker configuration. The public Modal
+FunctionCall API does not expose per-call billed seconds. Worker elapsed time is
+diagnostic only. After termination the unreconciled estimate continues to count
+against the admission budget with status `estimated`.
+
+From an authenticated owner session, submit a trusted per-job billing value for a
+terminal job. For example, run this from the same origin in the browser developer
+console and replace the job ID and example value with the verified ones:
+
+```javascript
+await fetch('/api/jobs/<job-id>/usage', {
+  method: 'POST',
+  headers: {'Content-Type': 'application/json', 'X-V2C': '1'},
+  body: JSON.stringify({billed_seconds: 42.5})
+}).then(response => response.json())
+```
+
+The browser supplies the same-origin session cookie and Origin header. The
+endpoint publishes the reconciliation and returns `billing_state: reconciled`.
+A later verified correction replaces the recorded value. An actual charge above
+the estimate can block same-day admission with `budget_overrun`.

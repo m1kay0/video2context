@@ -1,14 +1,17 @@
 name: Deploy private Modal backend (opt-in)
 on:
   workflow_dispatch:
-  push:
-    branches: [v2-web]
-    paths: ['deploy/modal-release.json']
+    inputs:
+      authorized:
+        description: Confirm permission to deploy and a verified provider spending limit
+        required: true
+        type: boolean
 permissions:
   contents: read
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/v2-web' && vars.V2C_MODAL_ZERO_COST_CONFIRMED == 'yes'
+    if: github.ref == 'refs/heads/v2-web' && inputs.authorized && vars.V2C_MODAL_ZERO_COST_CONFIRMED == 'yes'
+    environment: live-acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

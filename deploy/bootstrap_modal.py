@@ -13,7 +13,22 @@ import http.cookiejar
 
 ORIGIN = "https://m1kay0--video2context-cloud-web.modal.run"
 
+def budget_payload(env):
+    names = ("V2C_DAILY_MICRO", "V2C_MONTHLY_MICRO", "V2C_MICRO_PER_SECOND")
+    payload = {}
+    for name in names:
+        value = env.get(name, "")
+        if not re.fullmatch(r"[0-9]{1,12}", value) or int(value) == 0:
+            raise ValueError(f"{name} must be a positive integer of at most 12 digits.")
+        payload[name] = value
+    return payload
+
+
 def main():
+    try:
+        budget = budget_payload(os.environ)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     a, b = os.environ.get("MODAL_TOKEN_ID", ""), os.environ.get("MODAL_TOKEN_SECRET", "")
     a, b = a.strip(), b.strip()
     # Accept dashboard formatting, including a copied CLI setup command.
@@ -31,7 +46,7 @@ def main():
     print("::add-mask::" + password, flush=True)
     with tempfile.TemporaryDirectory() as temp:
         config = pathlib.Path(temp) / "secret.json"
-        config.write_text(json.dumps({"V2C_PASSWORD":password,"V2C_SESSION_SECRET":secrets.token_urlsafe(48),"V2C_PUBLIC_ORIGIN":ORIGIN}))
+        config.write_text(json.dumps({"V2C_PASSWORD":password,"V2C_SESSION_SECRET":secrets.token_urlsafe(48),"V2C_PUBLIC_ORIGIN":ORIGIN,**budget}))
         # Bootstrap-only: a repeat of this initial deployment rotates the password.
         subprocess.run(["modal","secret","create","--force","v2c-web","--from-json",str(config)],check=True)
     sealed = subprocess.run(["openssl","pkeyutl","-encrypt","-pubin","-inkey","deploy/bootstrap-public.pem","-pkeyopt","rsa_padding_mode:oaep","-pkeyopt","rsa_oaep_md:sha256"],input=password.encode(),stdout=subprocess.PIPE,check=True).stdout

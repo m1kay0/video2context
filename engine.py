@@ -8,9 +8,11 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import sqlite3
 import threading
+import telemetry
 import time
 import uuid
 
@@ -68,7 +70,20 @@ def failure(exc, stage):
     if isinstance(exc, WorkerError):
         return {'stage': stage, **exc.detail}
     msg = str(exc)[:800] or type(exc).__name__
-    if isinstance(exc, FileNotFoundError):
+    lower = msg.lower()
+    source_code = getattr(exc, "source_code", None)
+    if source_code in {"source_forbidden", "source_restricted", "source_unavailable", "source_rate_limited"}:
+        code = source_code
+        hint = "Повторите позже или выберите разрешённый локальный файл."
+    elif isinstance(exc, TimeoutError):
+        code, hint = "timeout", "Повторите с более коротким видео или меньшей моделью."
+    elif "whisper" in lower and ("не найдена" in lower or "отсутствует" in lower):
+        code, hint = "model_missing", "Установите локальную модель Whisper перед повтором."
+    elif "403" in lower:
+        code, hint = "source_forbidden", "Проверьте доступ к источнику или используйте локальный файл."
+    elif any(term in lower for term in ("доступ без авторизации", "private video", "age-restricted", "members-only", "sign in")):
+        code, hint = "source_restricted", "Используйте разрешённый локальный файл."
+    elif isinstance(exc, FileNotFoundError):
         code, hint = "missing", "Проверьте путь к файлу и наличие компонентов."
     elif isinstance(exc, MemoryError) or "out of memory" in msg.lower():
         code, hint = "memory", "Выберите CPU и модель tiny."
@@ -76,11 +91,16 @@ def failure(exc, stage):
         code, hint = "disk", "Освободите место в каталоге данных."
     elif isinstance(exc, PermissionError):
         code, hint = "access", "Проверьте доступ к файлу."
+    elif type(exc).__name__ == "InvalidDataError":
+        code, hint = "invalid_media", "Проверьте, что файл воспроизводится и содержит видео или звук."
     elif isinstance(exc, ImportError):
         code, hint = "module", "Проверьте установку зависимостей."
     else:
         code, hint = "analysis", "Проверьте источник и параметры анализа."
-    return dict(code=code, stage=stage, message=msg, retryable=True, suggested_action=hint)
+    msg = re.sub(r"(?i)https?://\S+|hf_[a-z0-9]+|(?:authorization|token|cookie|password)\s*[:=].*", "…", msg)
+    msg = re.sub(r"(?i)(?:[a-z]:[\\/]|/(?:home|users|data|tmp|root|opt|var|usr)/)[^'\"" + r"\r\n]+", "…", msg)
+    return dict(code=code, stage=stage, message=msg, retryable=code not in {"model_missing", "source_forbidden", "source_restricted", "source_unavailable", "access", "module", "invalid_media"},
+                suggested_action=hint)
 
 
 class WorkerError(Exception):
@@ -182,7 +202,7 @@ def isolated(source, folder, opts, progress, cancelled, checkpoint, analyzer=Non
         reader.send_bytes(b"start")
         while True:
             if deadline is not None and time.monotonic()>=deadline:
-                raise RuntimeError("Превышено время обработки веб-задачи.")
+                raise TimeoutError("Превышено время обработки веб-задачи.")
             if cancelled():
                 if stop_at is None:
                     stop_at = time.monotonic() + 1
@@ -261,6 +281,7 @@ class Engine:
         self.cv = threading.Condition()
         self.stop = False
         self.cancel_flag = threading.Event()
+        self.queued_since = {}
         self.db = sqlite3.connect(self.home / "queue.sqlite", check_same_thread=False,
                                   isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -271,6 +292,8 @@ class Engine:
             title TEXT, state TEXT, stage TEXT DEFAULT '', completed INTEGER DEFAULT 0,
             total INTEGER, seq INTEGER DEFAULT 0, attempt INTEGER DEFAULT 0,
             error TEXT DEFAULT '', detail TEXT, raw TEXT, edits TEXT);
+        CREATE TABLE IF NOT EXISTS request_aliases(
+            request_id TEXT PRIMARY KEY, job_id TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS cache(
             key TEXT PRIMARY KEY, data TEXT, checksum TEXT, used REAL);
         PRAGMA user_version=1;
@@ -315,23 +338,38 @@ class Engine:
             raise ValueError("Проверьте начало и конец интервала")
         value = encode(opts)
         with self.cv:
-            existing = self.db.execute("SELECT id,source,options FROM jobs WHERE request_id=?",
-                                       (request_id,)).fetchone()
-            if existing:
-                if existing["source"] != source or existing["options"] != value:
+            existing = self.find_request(request_id)
+            if existing is not None:
+                if existing["source"] != source or encode(existing["options"]) != value:
                     raise ValueError("Конфликт request_id")
                 return existing["id"]
             job = uuid.uuid4().hex
             self.db.execute("""INSERT INTO jobs(id,request_id,source,options,title,state)
                             VALUES(?,?,?,?,?,'queued')""",
                             (job, request_id, source, value, Path(source).name or source))
+            self.queued_since[job] = time.monotonic()
             self.cv.notify_all()
             return job
+
+    def find_request(self, request_id):
+        if request_id is None:
+            return None
+        with self.cv:
+            row = self.db.execute("""SELECT id FROM jobs WHERE request_id=?
+                UNION SELECT jobs.id FROM request_aliases JOIN jobs ON jobs.id=request_aliases.job_id
+                WHERE request_aliases.request_id=?""", (request_id, request_id)).fetchone()
+            return self.get(row["id"]) if row else None
+
+    def alias_request(self, request_id, job):
+        if request_id is not None:
+            with self.cv:
+                self._row(job)
+                self.db.execute("INSERT INTO request_aliases VALUES (?,?)", (request_id, job))
 
     def list(self):
         with self.cv:
             return [dict(row) for row in self.db.execute(
-                """SELECT id,source,title,state,stage,completed,total,seq,attempt,error
+                """SELECT id,request_id,source,title,state,stage,completed,total,seq,attempt,error,detail
                    FROM jobs ORDER BY rowid DESC""")]
 
     def get(self, job):
@@ -364,10 +402,31 @@ class Engine:
         with self.cv:
             state = self._row(job)["state"]
             if state == "queued":
+                self.queued_since.pop(job, None)
                 self._update(job, state="cancelled")
             elif state == "running":
                 self.cancel_flag.set()
                 self._update(job, state="cancelling")
+
+    def delete(self, job):
+        with self.cv:
+            row = self._row(job)
+            if row["state"] in ("running", "cancelling"):
+                self.cancel(job)
+                return False
+            folder = self.home / "jobs" / job
+            if folder.parent.is_symlink() or folder.is_symlink():
+                raise ValueError("Unsafe job directory.")
+            if folder.exists():
+                shutil.rmtree(folder)
+            self.db.execute("DELETE FROM cache WHERE json_valid(data) AND json_extract(data,'$.job')=?", (job,))
+            with self.db:
+                self.db.execute("BEGIN")
+                self.db.execute("DELETE FROM request_aliases WHERE job_id=?", (job,))
+                self.db.execute("DELETE FROM jobs WHERE id=?", (job,))
+            self.queued_since.pop(job, None)
+            self.cv.notify_all()
+            return True
 
     def retry(self, job):
         with self.cv:
@@ -375,6 +434,7 @@ class Engine:
             if row["state"] in DONE:
                 return self.enqueue(row["source"], json.loads(row["options"]))
             if row["state"] not in ACTIVE:
+                self.queued_since[job] = time.monotonic()
                 self._update(job, state="queued", stage="", error="", detail=None,
                              completed=0, total=None)
             return job
@@ -420,14 +480,26 @@ class Engine:
                     continue
                 job = row["id"]
                 self.cancel_flag.clear()
-                self._update(job, state="running", attempt=row["attempt"]+1)
+                attempt = row["attempt"] + 1
+                self._update(job, state="running", attempt=attempt)
+                queued = self.queued_since.pop(job, None)
+                queue_wait_ms = None if queued is None else round((time.monotonic()-queued)*1000)
+                telemetry.record(job, "state", attempt=attempt, state="running",
+                                 duration_ms=queue_wait_ms)
             try:
                 result = self._run(row)
+                if telemetry.enabled():
+                    result["metrics"]["queue_wait_ms"] = queue_wait_ms
                 raw = encode(result)
                 with self.cv:
                     if not self.cancel_flag.is_set():
                         self._update(job, raw=raw, state=result["state"], title=result["title"],
                                      stage="Готово", completed=1, total=1)
+                        if telemetry.enabled():
+                            count, partial = self.db.execute("""SELECT count(*),sum(state='partial')
+                                FROM jobs WHERE state IN ('completed','partial')""").fetchone()
+                            telemetry.record(job, "state", attempt=attempt, state=result["state"],
+                                             partial_rate=partial/count if count else None)
                         continue
             except Exception as exc:
                 with self.cv:
@@ -435,9 +507,12 @@ class Engine:
                         detail = failure(exc, self._row(job)["stage"])
                         self._update(job, state="failed", detail=encode(detail),
                                      error=detail["message"] + " " + detail["suggested_action"])
+                        telemetry.record(job, "state", attempt=attempt, state="failed")
                         continue
             with self.cv:
-                self._update(job, state="interrupted" if self.stop else "cancelled")
+                state = "interrupted" if self.stop else "cancelled"
+                self._update(job, state=state)
+                telemetry.record(job, "state", attempt=attempt, state=state)
 
     def _run(self, row):
         job, source, opts = row["id"], row["source"], json.loads(row["options"])
@@ -447,15 +522,30 @@ class Engine:
         started = last_stage = time.monotonic()
         last_write, stage = 0, ""
         timings = {}
+        last_progress = started
+        progress_value = None
+        longest_progress_gap = 0.0
+
+        def finish_stage(now):
+            if stage:
+                seconds = round(now - last_stage, 4)
+                timings[stage] = round(timings.get(stage, 0) + seconds, 4)
+                telemetry.record(job, "stage_finished", stage=stage, attempt=row["attempt"]+1,
+                                 state="running", duration_ms=round(seconds*1000))
 
         def progress(name, done, total):
             nonlocal last_write, stage, last_stage
+            nonlocal last_progress, progress_value, longest_progress_gap
             if cancelled():
                 raise InterruptedError()
             now = time.monotonic()
+            value = (name, done, total)
+            if value != progress_value:
+                longest_progress_gap = max(longest_progress_gap, now-last_progress)
+                last_progress = now
+                progress_value = value
             if stage != name:
-                if stage:
-                    timings[stage] = round(timings.get(stage, 0) + now - last_stage, 4)
+                finish_stage(now)
                 stage, last_stage = name, now
             elif now - last_write < .12 and done != total:
                 return
@@ -473,19 +563,23 @@ class Engine:
         def restore(record):
             if record is None:
                 return None
-            previous = self.home / "jobs" / record["job"] / "frames"
+            previous_job = self.home / "jobs" / record["job"]
+            previous = previous_job / "frames"
             frames = folder / "frames"
-            if previous != frames and previous.is_dir():
-                frames.mkdir(exist_ok=True)
-                for src in previous.glob("*.jpg"):
-                    if cancelled():
-                        raise InterruptedError()
-                    dest = frames / src.name
-                    if not dest.exists():
-                        try:
-                            os.link(src, dest)
-                        except OSError:
-                            shutil.copyfile(src, dest)
+            with self.cv:
+                if previous != frames and not previous_job.is_dir():
+                    return None
+                if previous != frames and previous.is_dir():
+                    frames.mkdir(exist_ok=True)
+                    for src in previous.glob("*.jpg"):
+                        if cancelled():
+                            raise InterruptedError()
+                        dest = frames / src.name
+                        if not dest.exists():
+                            try:
+                                os.link(src, dest)
+                            except OSError:
+                                shutil.copyfile(src, dest)
             return record["payload"]
 
         if "://" not in source:
@@ -510,12 +604,12 @@ class Engine:
                         if k == "screen":
                             part = restore(part)
                         if part is not None:
-                            cached[k] = part
+                            cached[k] = part.get("payload", part) if isinstance(part, dict) else part
 
         def checkpoint(name, events):
             if name in ("speech", "screen") and name in keys:
                 payload = validate(events, final=False)
-                self._write(keys[name], dict(job=job, payload=payload) if name == "screen" else payload)
+                self._write(keys[name], dict(job=job, payload=payload))
 
         hit = data is not None
         if opts.get("captions_only") and "://" in source and not opts["start_ms"] and not opts["end_ms"]:
@@ -567,6 +661,12 @@ class Engine:
                 if key in metrics:
                     metrics["original_counts"][key] = metrics[key]
                     metrics[key] = 0
+        finish_stage(time.monotonic())
+        if telemetry.enabled():
+            metrics.update(trace_id=job, request_id=job, processing_version=telemetry.PROCESSING_VERSION,
+                           stage_count=len(timings),
+                           max_no_progress_ms=round(max(longest_progress_gap,
+                                                        time.monotonic()-last_progress)*1000))
         metrics.update(cache_hit=hit, cached_stages=sorted(cached),
                     elapsed_s=round(time.monotonic()-started, 4), stage_seconds=timings)
         return data

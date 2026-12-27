@@ -3,6 +3,7 @@ from pathlib import Path
 import unittest
 import tempfile
 
+from budget import Budget
 from deploy.modal_queue import RemoteEngine, run_job
 from webapp import create_app
 
@@ -15,7 +16,8 @@ class CloudAdapterTests(unittest.TestCase):
         self.store = {}
         self.spawned = []
         self.polled = {}
-        self.engine = RemoteEngine(self.home, self.store, self.spawn, lambda call: self.polled.get(call, 'pending'))
+        self.engine = RemoteEngine(self.home, self.store, self.spawn, lambda call: self.polled.get(call, 'pending'),
+                                   budget=Budget(self.home/'budget.sqlite', daily=20000, monthly=20000, rate=1))
         self.app = create_app(self.home, 'local-test-not-a-secret!', engine=self.engine)
         self.client = self.app.test_client()
         self.headers = {'Origin': 'http://localhost:8080', 'X-V2C': '1'}
@@ -63,11 +65,28 @@ class CloudAdapterTests(unittest.TestCase):
         recovered=RemoteEngine(self.home,self.store,self.spawn,lambda c:'done')
         self.assertEqual(recovered.result(job)['job_id'],job)
 
+    def test_remote_duration_boundary_before_reserve_or_spawn(self):
+        from unittest.mock import patch
+        from budget import BudgetError
+        imports = self.home / 'imports'
+        imports.mkdir(exist_ok=True)
+        for milliseconds in (2699000, 2700000, 2701000):
+            source = imports / f'{milliseconds}.mp4'
+            source.touch()
+            with self.subTest(duration=milliseconds), patch('media._probe', return_value=(milliseconds, 0, None, 0)):
+                if milliseconds > 2700000:
+                    with self.assertRaisesRegex(BudgetError, 'remote_duration_invalid'):
+                        self.engine.enqueue(str(source))
+                else:
+                    self.engine.enqueue(str(source))
+        self.assertEqual(len(self.spawned), 2)
+        self.assertEqual(len(self.engine.list()), 2)
+
     def test_limits_cancel_and_provider_failure(self):
         self.login()
         ids=[]
         for i in range(5):
-            response=self.request('POST','/api/jobs',json={'url':f'https://youtu.be/AAAAAA{i:05d}'})
+            response=self.request('POST','/api/jobs',json={'url':f'https://youtu.be/AAAAAA{i:05d}', 'captions_only':True})
             self.assertEqual(response.status_code,201)
             ids.append(response.get_json()['id'])
         self.assertEqual(self.request('POST','/api/jobs',json={'url':'https://youtu.be/BBBBBBBBBBB'}).status_code,409)

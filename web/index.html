@@ -9,6 +9,7 @@
   <link rel="icon" href="/icon-192.png">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/app.js"></script>
+  <link rel="manifest" href="/manifest.webmanifest">
 </head>
 <body>
   <section id="boot" class="gate">
@@ -95,7 +96,7 @@
               <span>Не получается открыть ссылку?</span>
               <label class="file-button" for="file">Выбрать файл</label>
               <input id="file" type="file" accept=".mp4,.webm,.mov,.mkv,.wav,.mp3,.m4a,.avi,.flac,.ogg,.txt,.srt,.vtt">
-              <span id="file-name">До 256 МБ</span>
+              <span id="file-name">Выберите файл</span>
             </div>
           </form>
           <div class="server-note" id="server-note">
@@ -112,7 +113,7 @@
           <a id="download" class="primary" hidden>Скачать ZIP</a>
         </div>
         <div id="status-card" class="panel status">
-          <div class="status-head"><strong id="status"></strong><button id="cancel" class="secondary" hidden>Отменить</button></div>
+          <div class="status-head"><strong id="status"></strong><button id="delete-job" class="secondary" hidden>Удалить</button><button id="cancel" class="secondary" hidden>Отменить</button></div>
           <p id="stage"></p>
           <progress id="progress"></progress>
           <p id="error" class="error" role="alert"></p>

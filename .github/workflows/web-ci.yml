@@ -17,12 +17,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Install system OCR for integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus
       - name: Run tests
+        env:
+          HF_HUB_OFFLINE: '1'
         run: |
           python -m pip install -r requirements-web.txt
           python -m unittest -v
           node --check web/app.js
           node deploy/test_site_proxy.mjs
+          python deploy/build_site_proxy.py "$RUNNER_TEMP/generated-proxy.mjs"
+          node --check "$RUNNER_TEMP/generated-proxy.mjs"
+          chrome="$(command -v google-chrome || command -v chromium || true)"
+          if [ -n "$chrome" ]; then
+            python -m deploy.browser_acceptance --browser "$chrome"
+          else
+            echo "SKIP: Chrome or Chromium unavailable for the browser contract"
+          fi
       - name: Build deployment image
         run: docker build -t video2context-web:ci .
       - name: Smoke test container

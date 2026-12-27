@@ -43,3 +43,27 @@ assert.equal(res.status,200);
 assert.equal((await res.json()).authenticated,true);
 assert.match(res.headers.get('Set-Cookie'),/^v2c_session=secretcookie/);
 console.log('Owner-only automatic sign-in: passed');
+
+const ownerHeaders = {Origin:'https://v2c.example','X-V2C':'1'};
+const jobPath = '/api/jobs/' + 'a'.repeat(32);
+const backend = {V2C_BACKEND_ORIGIN:'https://backend.example'};
+let forwarded = 0;
+globalThis.fetch = async (url, options) => {
+  forwarded++;
+  assert.equal(options.headers.get('Origin'), 'https://backend.example');
+  return new Response('{"ok":true}');
+};
+assert.equal((await worker.fetch(request(jobPath, {method:'DELETE'}), backend)).status,403);
+assert.equal((await worker.fetch(request('/api/session', {method:'DELETE',headers:ownerHeaders}), backend)).status,405);
+assert.equal((await worker.fetch(request(jobPath, {method:'DELETE',headers:ownerHeaders}), backend)).status,200);
+assert.equal(forwarded,1);
+const cap = 95 * 1024 * 1024;
+for (const [size, status] of [[cap-1,200],[cap,200],[cap+1,413]]) {
+  const headers = {...ownerHeaders,'Content-Length':String(size)};
+  assert.equal((await worker.fetch(request('/api/uploads',{method:'POST',headers}),backend)).status,status);
+}
+assert.equal(forwarded,3);
+
+assert.equal((await worker.fetch(request(jobPath+'/usage', {method:'POST', body:'{}'}), backend)).status,403);
+assert.equal((await worker.fetch(request(jobPath+'/usage',
+  {method:'POST', headers:ownerHeaders, body:'{"billed_seconds":2}'}),backend)).status,200);

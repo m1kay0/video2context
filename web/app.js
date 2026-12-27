@@ -20,8 +20,9 @@ const docLabels = {
 };
 const active = new Set(['queued', 'running', 'cancelling']);
 const done = new Set(['completed', 'partial']);
-const DEFAULT_UPLOAD_LIMIT = 256 * 1024 * 1024;
+const DEFAULT_UPLOAD_LIMIT = 95 * 1024 * 1024;
 let uploadLimit = DEFAULT_UPLOAD_LIMIT;
+let pendingSubmission = null;
 let jobs = [], current = null, loaded = null, polling = false, selectedFile = null, backendConnected = true;
 let docGeneration = 0, detailGeneration = 0, pollTimer = null, pollAgain = false;
 
@@ -53,7 +54,9 @@ async function api(path, method = 'GET', body = null, headers = {}) {
     if (res.status === 401 && path !== 'login') {
       sessionLost();
     }
-    throw Error(message);
+    const error = Error(message);
+    error.status = res.status;
+    throw error;
   }
   return res.headers.get('Content-Type')?.includes('application/json') ? res.json() : res.text();
 }
@@ -66,6 +69,7 @@ function formStatus(message) {
   show('create-status', !!message);
 }
 function sessionLost() {
+  pendingSubmission = null;
   current = null;
   loaded = null;
   jobs = [];
@@ -297,21 +301,27 @@ $('create-form').onsubmit = async e => {
       source = {upload: f.id};
     }
     formStatus('Отправляем задачу на сервер…');
-    const j = await api('jobs', 'POST', {
+    const options = {
       ...source,
       mode: $('mode').value,
       model: $('model').value,
       language: $('lang').value,
       ocr_lang: $('ocr').value,
       captions_only: $('caps').checked,
-      refresh: $('refresh').checked,
-      request_id: crypto.randomUUID()
-    });
+      refresh: $('refresh').checked
+    };
+    const signature = JSON.stringify(options);
+    if (pendingSubmission?.signature !== signature) {
+      pendingSubmission = {signature, id: crypto.randomUUID()};
+    }
+    const j = await api('jobs', 'POST', {...options, request_id: pendingSubmission.id});
+    pendingSubmission = null;
     formStatus('');
     await open(j.id);
     if (j.reused) notice('Открыт ранее созданный проект. Повторный анализ не запускался.');
     await poll();
   } catch (err) {
+    if (err.status >= 400 && err.status < 500 && err.status !== 429) pendingSubmission = null;
     text('create-error', err.message);
     formStatus('');
   } finally { $('submit').disabled = !backendConnected; }
@@ -328,6 +338,7 @@ async function open(id, updateHash = true) {
   show('results', false);
   show('download', false);
   show('cancel', false);
+  show('delete-job', false);
   show('progress', false);
   notice('');
   text('project-title','Загрузка…');
@@ -353,6 +364,7 @@ async function refresh() {
   text('stage', j.stage || '');
   text('error', j.error || '');
   show('cancel', active.has(j.state));
+  show('delete-job', true);
   show('progress', active.has(j.state));
   if (j.total > 0) {
     $('progress').max = j.total;
@@ -446,6 +458,15 @@ $('cancel').onclick = async () => {
   catch (e) { notice(e.message); }
 };
 
+$('delete-job').onclick = async () => {
+  if (!current || !confirm('Удалить задание и его результаты?')) return;
+  try {
+    const result = await api('jobs/' + current, 'DELETE');
+    if (!result.deleted) notice('Остановка началась. Повторите удаление после остановки.');
+    await poll();
+  } catch (e) { notice(e.message); }
+};
+
 async function poll() {
   clearTimeout(pollTimer);
   if (polling) { pollAgain = true; return; }
@@ -454,7 +475,8 @@ async function poll() {
   try {
     jobs = await api('jobs');
     connection(true);
-    renderJobs();
+    if (current && !jobs.some(job => job.id === current)) home();
+    else renderJobs();
     await refresh();
   } catch (e) {
     connection(false);
@@ -475,3 +497,8 @@ document.addEventListener('visibilitychange', () => {
   else clearTimeout(pollTimer);
 });
 boot();
+
+// Static shell only. The worker does not cache private documents or media.
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}

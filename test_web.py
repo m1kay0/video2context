@@ -1,5 +1,6 @@
 """Private web API tests using the real queue and synthetic subtitle fixture."""
 import io
+import json
 import tempfile
 import time
 import unittest
@@ -85,6 +86,12 @@ class WebTest(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(export.data)) as z:
             self.assertIn('notes.md',z.namelist())
             self.assertIn('resources.json',z.namelist())
+            metrics = json.loads(z.read('report.json'))['metrics']
+            if 'trace_id' in metrics:
+                self.assertEqual(metrics['trace_id'], job)
+                self.assertEqual(metrics['stage_count'], len(metrics['stage_seconds']))
+                self.assertGreaterEqual(metrics['queue_wait_ms'], 0)
+                self.assertGreaterEqual(metrics['max_no_progress_ms'], 0)
         self.assertEqual(self.get('/api/jobs/'+job+'/media').status_code,404)
         self.assertEqual(self.get('/api/jobs/'+job+'/frames').json,[])
         repeated=self.post('/api/jobs',{'upload':token,'mode':'speech'})
@@ -104,9 +111,23 @@ class WebTest(unittest.TestCase):
 
     def test_video_frames_and_media_delivery(self):
         import importlib.util
-        import shutil
-        if not importlib.util.find_spec('av') or not shutil.which('tesseract'):
-            self.skipTest('PyAV and Tesseract required')
+        if not importlib.util.find_spec('av'):
+            self.skipTest('PyAV required for real frame decoding')
+        self.check_video_delivery(require_ocr=False)
+
+    def test_video_with_real_ocr(self):
+        import importlib.util
+        from media import _tesseract
+
+        if not importlib.util.find_spec('av'):
+            self.skipTest('PyAV required for real frame decoding')
+        try:
+            _tesseract('en')
+        except FileNotFoundError:
+            self.skipTest('No OCR executable in the Windows checkout or on PATH')
+        self.check_video_delivery(require_ocr=True)
+
+    def check_video_delivery(self, *, require_ocr):
         self.login()
         raw=(Path(__file__).parent/'tests'/'number.mp4').read_bytes()
         response=self.c.post('/api/uploads',base_url=ORIGIN,data=raw,
@@ -121,7 +142,11 @@ class WebTest(unittest.TestCase):
         self.assertIn(row['state'],('completed','partial'),row)
         self.assertTrue(row['has_media'])
         self.assertGreater(row['metrics']['frames_saved'],0)
-        self.assertGreater(row['metrics']['ocr_calls'],0)
+        if require_ocr:
+            self.assertGreater(row['metrics']['ocr_calls'], 0)
+            self.assertEqual(row['metrics'].get('ocr_errors', 0), 0)
+        elif not row['metrics'].get('ocr_calls'):
+            self.assertEqual(row['state'], 'partial')
         frames=self.get('/api/jobs/'+job+'/frames').json
         self.assertTrue(frames)
         with self.get('/api/jobs/'+job+'/frames/'+str(frames[0])) as r:
@@ -132,7 +157,7 @@ class WebTest(unittest.TestCase):
             self.assertEqual(media.status_code,206)
             self.assertEqual(media.data,raw[:32])
         print('Synthetic 4 second visual-only sample: %.3f s; %d OCR calls' %
-              (row['metrics']['elapsed_s'],row['metrics']['ocr_calls']))
+              (row['metrics']['elapsed_s'],row['metrics'].get('ocr_calls', 0)))
 
     def test_reject_arbitrary_server_paths_and_options(self):
         self.login()
@@ -152,13 +177,53 @@ class WebTest(unittest.TestCase):
             with self.get('/'+f) as response:
                 self.assertEqual(response.status_code,200,f)
 
+    def test_unsupported_provider_is_rejected_before_enqueue(self):
+        self.post('/api/login', {'password': PASSWORD})
+        response = self.post('/api/jobs', {'provider': 'unknown', 'url': 'https://youtu.be/0123456789A'})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json['code'], 'provider_not_configured')
+        self.assertEqual(self.app.extensions['v2c_engine'].list(), [])
+
+    def test_delete_queued_upload_and_repeat(self):
+        self.login()
+        upload = self.c.post('/api/uploads', base_url=ORIGIN, data=b'fixture text',
+                             headers={**HEADERS, 'X-Filename': 'fixture.txt'})
+        path = Path(self.temp.name)/'imports'/upload.json['id']
+        engine = self.app.extensions['v2c_engine']
+        with engine.cv:
+            job = engine.enqueue(path)
+            route = '/api/jobs/' + job
+            self.assertEqual(self.c.delete(route, base_url=ORIGIN).status_code, 403)
+            response = self.c.delete(route, base_url=ORIGIN, headers=HEADERS)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json['deleted'])
+            self.assertFalse(path.exists())
+            self.assertEqual(self.c.delete(route, base_url=ORIGIN, headers=HEADERS).status_code, 404)
+
+    def test_upload_quota_when_statfs_unavailable(self):
+        from unittest.mock import patch
+        self.login()
+        with patch('webapp.shutil.disk_usage', side_effect=OSError):
+            response = self.c.post('/api/uploads', base_url=ORIGIN, data=b'fixture',
+                                   headers={**HEADERS, 'X-Filename': 'fixture.txt'})
+        self.assertEqual(response.status_code, 200)
+        with patch('webapp.shutil.disk_usage') as disk:
+            disk.return_value.free = 0
+            response = self.c.post('/api/uploads', base_url=ORIGIN, data=b'other fixture',
+                                   headers={**HEADERS, 'X-Filename': 'fixture.txt'})
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(list((Path(self.temp.name)/'imports').glob('*.part')))
+
     def test_https_required_for_remote_and_secure_cookie(self):
         with self.assertRaises(ValueError):
             create_app(self.temp.name,PASSWORD,'http://example.test')
         other=create_app(self.temp.name,PASSWORD,'https://video.example.test',
-                         engine=self.app.extensions['v2c_engine'])
+                         engine=self.app.extensions['v2c_engine'], session_secret='test-only'*4)
         response=other.test_client().post('/api/login',base_url='https://video.example.test',
               headers={'Origin':'https://video.example.test','X-V2C':'1'},json={'password':PASSWORD})
         self.assertEqual(response.status_code,200)
         self.assertIn('Secure',response.headers['Set-Cookie'])
+        self.assertIn('HttpOnly',response.headers['Set-Cookie'])
+        self.assertIn('SameSite=Strict',response.headers['Set-Cookie'])
+        self.assertNotIn('test-only', response.get_data(as_text=True))
         self.assertIn('Strict-Transport-Security',response.headers)

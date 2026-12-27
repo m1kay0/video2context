@@ -338,6 +338,12 @@ def _tiktok_session(ydl, folder):
                            'Поместите актуальный файл tiktok.cookies.txt в папку данных программы.') from None
 
 
+class MediaSourceError(RuntimeError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.source_code = code
+
+
 def _download(source, folder, opt, tick):
     parsed=public_video_source(source)
     if not parsed:
@@ -455,13 +461,14 @@ def _download(source, folder, opt, tick):
     except Exception as exc:
         tick('download',0,None)
         if rejected:
-            raise RuntimeError(rejected[-1]) from None
+            raise MediaSourceError("source_restricted", rejected[-1]) from None
         msg = str(exc).lower()
         protected=any(reason in msg for reason in ('sign in','private video','members-only','age-restricted','drm','geo-restricted'))
         if platform=='YouTube' and not protected and ('403' in msg or 'requested format' in msg or 'no video formats' in msg):
             reason='YouTube вернул HTTP 403.' if '403' in msg else 'Нет доступной дорожки YouTube.'
             advice='JavaScript-рантайм найден.' if config['js_runtimes'] else 'Не найден поддерживаемый Node.js или Deno.'
-            raise RuntimeError(f'{reason} Медиа не получено; субтитры не заменяют видео. {advice} '
+            raise MediaSourceError('source_forbidden' if '403' in msg else 'source_unavailable',
+                                   f'{reason} Медиа не получено; субтитры не заменяют видео. {advice} '
                                'Если платформа отклоняет загрузку, выберите разрешённый локальный видеофайл.') from None
         if platform=='TikTok' and opt.get('tiktok_session'):
             if str(exc).startswith('Локальная сессия TikTok отсутствует'):
@@ -470,11 +477,23 @@ def _download(source, folder, opt, tick):
                                'Проверьте вход и доступность ролика в браузере; обновите локальный файл сессии '
                                'или выберите разрешённый локальный видеофайл.') from None
         if platform=='TikTok' and (protected or '403' in msg or 'login' in msg or 'log in' in msg or 'unavailable' in msg):
-            raise RuntimeError('TikTok отклонил загрузку. Для доступного вам публичного видео можно '
+            code = 'source_restricted' if protected or 'login' in msg or 'log in' in msg else (
+                'source_forbidden' if '403' in msg else 'source_unavailable')
+            raise MediaSourceError(code, 'TikTok отклонил загрузку. Для доступного вам публичного видео можно '
                                'включить локальную сессию TikTok; если доступ всё равно закрыт, выберите локальный файл.') from None
-        if protected or 'unavailable' in msg:
-            hint = 'Доступ без авторизации невозможен. Откройте локальный файл.'
-        elif 'getaddrinfo' in msg or 'resolve' in msg or 'timed out' in msg:
+        if protected:
+            raise MediaSourceError('source_restricted',
+                                   f'{platform}. Доступ ограничен. Используйте разрешённый локальный файл.') from None
+        if 'unavailable' in msg or 'has been removed' in msg:
+            raise MediaSourceError('source_unavailable',
+                                   f'{platform}. Ролик недоступен. Проверьте ссылку или выберите локальный файл.') from None
+        if '403' in msg:
+            raise MediaSourceError('source_forbidden',
+                                   f'{platform}. Источник отклонил запрос. Выберите локальный файл.') from None
+        if '429' in msg:
+            raise MediaSourceError('source_rate_limited',
+                                   f'{platform}. Слишком много запросов. Повторите позже.') from None
+        if 'getaddrinfo' in msg or 'resolve' in msg or 'timed out' in msg:
             hint = 'Сервер недоступен. Проверьте подключение к интернету или выберите локальный файл.'
         elif 'permission' in msg or 'no space' in msg:
             hint = 'Проверьте доступ и свободное место на диске.'

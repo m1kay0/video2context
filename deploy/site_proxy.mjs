@@ -1,9 +1,11 @@
 // Same-origin gateway for the separately hosted Video2Context interface.
 // The build script replaces the ASSETS placeholder with the project's real web assets.
 const ASSETS = /* V2C_ASSETS */ {};
-const apiPath = /^\/api\/(?:session|login|logout|uploads|jobs(?:\/[a-f0-9]{32}(?:\/(?:cancel|export|media|frames(?:\/\d+)?|documents\/[a-zA-Z0-9_.-]+))?)?)$/;
+const apiPath = /^\/api\/(?:session|login|logout|uploads|jobs(?:\/[a-f0-9]{32}(?:\/(?:cancel|usage|export|media|frames(?:\/\d+)?|documents\/[a-zA-Z0-9_.-]+))?)?)$/;
 
-const MAX_UPLOAD = 95*1024*1024;
+const CONTRACT = /* V2C_CONTRACT */ {"version":"2.0.0-alpha.4","max_upload":99614720};
+const MAX_UPLOAD = CONTRACT.max_upload;
+const VERSION = CONTRACT.version;
 const common = {
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
@@ -42,7 +44,8 @@ export default {
       // account, even if the Site's visibility is changed in the future.
       const ownerManaged=Boolean(env.V2C_BACKEND_PASSWORD && env.V2C_OWNER_EMAIL);
       if(ownerManaged && (request.headers.get('oai-authenticated-user-email')||'').toLowerCase()!==env.V2C_OWNER_EMAIL.toLowerCase()) return json({error:'Доступ только владельцу.'},403);
-      const isMutation = request.method==='POST';
+      const isDelete = request.method==='DELETE' && /^\/api\/jobs\/[a-f0-9]{32}$/.test(path);
+      const isMutation = request.method==='POST' || isDelete;
       if(!isMutation && !['GET','HEAD'].includes(request.method)) return json({error:'Метод не поддерживается.'},405);
       if(isMutation && (request.headers.get('Origin')!==url.origin || request.headers.get('X-V2C')!=='1')) {
         return json({error:'Запрос отклонён.'},403);
@@ -50,7 +53,7 @@ export default {
       if(path==='/api/uploads' && isMutation && Number(request.headers.get('Content-Length')||0)>MAX_UPLOAD) return json({error:'Файл превышает лимит сайта 95 МБ.'},413);
       const backend=backendOrigin(env);
       if(!backend) {
-        if(path==='/api/session' && request.method==='GET') return json({authenticated:false,backend_connected:false,version:'2.0.0-alpha.2',max_upload_bytes:MAX_UPLOAD});
+        if(path==='/api/session' && request.method==='GET') return json({authenticated:false,backend_connected:false,version:VERSION,max_upload_bytes:MAX_UPLOAD});
         return json({error:'Облачный сервер обработки пока не подключён. Локальная обработка не запускается.'},503);
       }
       const headers = new Headers();
@@ -82,9 +85,9 @@ export default {
             const login=await fetch(backend+'/api/login',{method:'POST',
               headers:{Origin:backend,'X-V2C':'1','Content-Type':'application/json'},
               body:JSON.stringify({password:env.V2C_BACKEND_PASSWORD}),redirect:'manual'});
-            if(!login.ok) return json({authenticated:false,backend_connected:false,version:'2.0.0-alpha.2',max_upload_bytes:MAX_UPLOAD});
+            if(!login.ok) return json({authenticated:false,backend_connected:false,version:VERSION,max_upload_bytes:MAX_UPLOAD});
             loginCookies=setCookies(login.headers).filter(entry=>/^v2c_session=/.test(entry) && !/;\s*Domain=/i.test(entry));
-            if(loginCookies.length!==1) return json({authenticated:false,backend_connected:false,version:'2.0.0-alpha.2',max_upload_bytes:MAX_UPLOAD});
+            if(loginCookies.length!==1) return json({authenticated:false,backend_connected:false,version:VERSION,max_upload_bytes:MAX_UPLOAD});
             state={...state,authenticated:true};
           }
           const result=json({...state, owner_managed:ownerManaged, backend_connected:true,max_upload_bytes:Math.min(MAX_UPLOAD,Number(state.max_upload_bytes)||MAX_UPLOAD)});
@@ -92,7 +95,7 @@ export default {
           return result;
         }
         const responseHeaders=new Headers(common);
-        for(const field of ['Content-Type','Content-Disposition','Content-Range','Accept-Ranges','Content-Length']) {
+        for(const field of ['Content-Type','Content-Disposition','Content-Range','Accept-Ranges','Content-Length','X-Request-ID']) {
           const value=upstream.headers.get(field);
           if(value) responseHeaders.set(field,value);
         }
@@ -101,7 +104,7 @@ export default {
         }
         return new Response(upstream.body,{status:upstream.status,headers:responseHeaders});
       } catch {
-        if(path==='/api/session' && request.method==='GET') return json({authenticated:false,backend_connected:false,version:'2.0.0-alpha.2',max_upload_bytes:MAX_UPLOAD});
+        if(path==='/api/session' && request.method==='GET') return json({authenticated:false,backend_connected:false,version:VERSION,max_upload_bytes:MAX_UPLOAD});
         return json({error:'Облачный сервер недоступен. Попробуйте позже.'},503);
       }
     }

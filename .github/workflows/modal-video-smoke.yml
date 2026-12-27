@@ -1,23 +1,41 @@
-name: Modal live video smoke test
+name: Authorized live video acceptance
 on:
-  push:
-    branches: [v2-web]
-    paths: ['deploy/modal-video-smoke.json']
+  workflow_dispatch:
+    inputs:
+      authorized:
+        description: Confirm permission and the verified provider spending limit
+        type: boolean
+        required: true
+      deployed_revision:
+        description: Full SHA currently deployed
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
   smoke:
-    if: github.ref == 'refs/heads/v2-web' && vars.V2C_MODAL_ZERO_COST_CONFIRMED == 'yes'
+    if: github.ref == 'refs/heads/v2-web' && inputs.authorized && vars.V2C_MODAL_ZERO_COST_CONFIRMED == 'yes'
+    environment: live-acceptance
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r deploy/requirements-modal.txt
-      - name: Test deployed server on one video URL
+      - run: python -m pip install requests
+      - name: Run authorized bundled media fixture against the deployed HTTPS service
         env:
-          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID || secrets.VIDEO_SECRET_ALONE }}
-          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET || secrets.VIDEO_SECRET_ALONE_SECOND }}
-        run: modal run deploy/smoke_video.py
+          V2C_PASSWORD: ${{ secrets.V2C_ACCEPTANCE_PASSWORD }}
+          ACCEPTANCE_ORIGIN: ${{ vars.V2C_ACCEPTANCE_ORIGIN }}
+          DEPLOYED_REVISION: ${{ inputs.deployed_revision }}
+        run: |
+          echo 'run_id,revision,outcome,started_at_utc,processing_version,full_ready_ms,worker_billed_seconds,notes' > "$RUNNER_TEMP/runs.csv"
+          python -m deploy.acceptance "$ACCEPTANCE_ORIGIN" tests/number.mp4 "$RUNNER_TEMP/runs.csv" \
+            --revision "$DEPLOYED_REVISION" --output "$RUNNER_TEMP/result.zip" --password-env
+      - name: Upload measurements only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: authorized-live-measurements
+          path: ${{ runner.temp }}/runs.csv
